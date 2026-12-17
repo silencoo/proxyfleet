@@ -457,6 +457,11 @@ func buildNodeOutbound(tag, rawURI string, skipCertVerify bool) (option.Outbound
 	}
 }
 
+// AliasProbeOutbound uses the same transport policy as a live subscription member.
+func AliasProbeOutbound(tag string, node config.NodeConfig, cfg *config.Config) (option.Outbound, error) {
+	return buildNodeOutboundSafe(tag, node.URI, cfg.SkipCertVerify, cfg.CertVerifyModeOrDefault())
+}
+
 // buildNodeOutboundSafe prevents a malformed or newly introduced parser edge
 // case from taking down the complete node pool. Panic payloads are deliberately
 // not returned because third-party parsers may include the original URI (and

@@ -394,6 +394,7 @@ func (m *Manager) Start(ctx context.Context) error {
 			return fmt.Errorf("start GeoIP router: %w", err)
 		}
 	}
+	previousNodes := startupAliasNodes(cfg)
 	if len(cfg.Subscriptions) > 0 {
 		if startupHealthAccepted {
 			if err := cfg.SaveSubscriptionCache(); err != nil {
@@ -407,6 +408,10 @@ func (m *Manager) Start(ctx context.Context) error {
 		return err
 	}
 
+	if startupHealthAccepted && len(previousNodes) > 0 {
+		resumeJobAssignments()
+		m.reconcileAliases(ctx, built.ctx, built.box, cfg, previousNodes, true)
+	}
 	started = true
 	return nil
 }
@@ -1051,6 +1056,10 @@ func (m *Manager) reloadNodesInPlace(
 		}
 	}
 
+	if len(removedBaseTags) > 0 && len(addedBaseTags) > 0 && verifyOnReload(oldCfg, newCfg) {
+		resumeJobAssignments()
+		m.reconcileAliases(ctx, runtimeCtx, instance, newCfg, oldCfg.Nodes, false)
+	}
 	m.scheduleRuntimeDrains(instance, draining, oldBase, drainTimeout)
 	if newCfg.GeoIP.Enabled {
 		m.syncGeoRouterDialers()

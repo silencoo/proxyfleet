@@ -183,6 +183,23 @@ Ordinary HTTP/SOCKS5 clients need no management API or SDK.
 See [Job configuration, API, and Python integration](docs/jobs.md) for optional
 target benchmarks, explicit session recovery, and concurrency/timeout handling.
 
+#### Verified hostname rotation for strict pins
+
+Set `PROXYFLEET_VERIFY_PIN_ALIASES` to a single application name to opt in.
+This applies to permanent, manually selected, strict shared-ingress bindings
+in pool mode with one subscription. Leave the variable unset to disable it.
+
+On startup or an in-place subscription refresh, a disappearing AnyTLS node
+can be matched to a unique new node with the same display name, explicit SNI,
+credentials, port and options. Only the first DNS label may change. Both
+names must resolve to the same public addresses and both routes must return
+the same public IP over HTTPS from `api.ipify.org`. These checks disclose
+the proxy exit addresses to that service. Each pair gets up to seven seconds
+within a fifteen-second budget per refresh. Health, capacity and binding
+revision checks still apply. If the previous endpoint is absent from the
+last snapshot or verification fails, the pin stays unchanged and may require
+manual recovery.
+
 ### Structured Traffic History
 
 Connection history is optional and disabled by default. When enabled, TCP/UDP outcomes, selected node/Profile, retries, connect time, TTFB, duration, and byte counts are written asynchronously to a separate WAL-mode `traffic-log.db`. A bounded queue ensures logging cannot block proxy traffic. Destination addresses are hashed by default, and retention plus row count are both bounded.

@@ -50,8 +50,8 @@ func TestAutomaticRecoveryPreservesProtectedBlocks(t *testing.T) {
 					}
 				case "validated-probe":
 					target, _ := mgr.DestinationForProbe()
-					result := ValidatedProbe{Tag: member.tag, Outbound: member.outbound, Target: target, StartedAt: time.Now(), Latency: time.Millisecond}
-					result.CompletedAt = time.Now()
+					result := ValidatedProbe{Tag: member.tag, Outbound: member.outbound, Target: target, StartedAt: time.Now().Add(time.Nanosecond), Latency: time.Millisecond}
+					result.CompletedAt = result.StartedAt.Add(result.Latency)
 					if ApplyValidatedProbes(p, []ValidatedProbe{result}) != 1 {
 						t.Fatal("fresh candidate measurement was not accepted")
 					}
@@ -116,12 +116,13 @@ func TestProtectedBlocksSurviveRecoveryAndSQLiteRestart(t *testing.T) {
 		t.Run(block, func(t *testing.T) {
 			ResetSharedStateStore()
 			resetHealthPersistenceForTest()
+			// Cleanup runs in reverse order. Close SQLite before removing its directory.
+			path := filepath.Join(t.TempDir(), "runtime-state.db")
 			t.Cleanup(func() {
 				ResetSharedStateStore()
 				_ = CloseRuntimeState()
 				resetHealthPersistenceForTest()
 			})
-			path := filepath.Join(t.TempDir(), "runtime-state.db")
 			if err := ConfigureRuntimeState(path, ""); err != nil {
 				t.Fatal(err)
 			}
@@ -301,8 +302,9 @@ func TestValidatedProbeBeforeAdministrativeChangeIsRejected(t *testing.T) {
 				t.Fatal("old candidate probe overrode an administrator's newer state")
 			}
 			// The barrier rejects only old observations, not future checks.
-			result.StartedAt, result.Err = time.Now(), nil
-			result.CompletedAt = time.Now()
+			// Windows can return the same tick for the change and the next probe.
+			result.StartedAt, result.Err = result.CompletedAt.Add(time.Nanosecond), nil
+			result.CompletedAt = result.StartedAt.Add(time.Millisecond)
 			if ApplyValidatedProbes(p, []ValidatedProbe{result}) != 1 {
 				t.Fatal("administrative change permanently disabled fresh probes")
 			}

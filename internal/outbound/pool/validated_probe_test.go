@@ -35,8 +35,9 @@ func TestValidatedCandidateHealthUpdatesRoutingWithoutTrafficCounters(t *testing
 			if scenario == "manual-ban" {
 				blacklistSharedMember(state.tag, time.Hour)
 			}
-			result := ValidatedProbe{Tag: state.tag, Outbound: outbound, Target: target, StartedAt: time.Now(), Latency: 2 * time.Millisecond}
-			result.CompletedAt = time.Now()
+			// Model a probe strictly after any ban, even on coarse clocks.
+			result := ValidatedProbe{Tag: state.tag, Outbound: outbound, Target: target, StartedAt: time.Now().Add(time.Nanosecond), Latency: 2 * time.Millisecond}
+			result.CompletedAt = result.StartedAt.Add(result.Latency)
 			switch scenario {
 			case "timeout":
 				result.Err = context.DeadlineExceeded
