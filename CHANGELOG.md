@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.0] - 2026-12-27
+
+### Added
+
+- Give manually pinned applications an opt-in `pin_continuity` policy. Use `rename` to keep existing bindings when only positive name filters fail for the same node ID, or `verified` for eligible AnyTLS hostname replacements. Strict defaults are unchanged. See the [routing diagram and recovery guide](docs/jobs.md#subscription-updates-and-strict-bindings).
+- Show binding reasons in the dashboard and APIs. Add a command palette, settings section navigation, reading progress and a back-to-top control.
+
+### Changed
+
+- Simplify the WebUI layout, add clearer status colors and replace native dropdowns, checkboxes and number spinners with keyboard-accessible controls.
+
+### Fixed
+
+- Keep subscription sources and refresh schedules in sync, handle additional subscription formats and protect existing listeners when a reload fails.
+- Recheck target measurements before committing automatic failover and respect adaptive probe budgets across time boundaries.
+- Protect settings drafts during partial load and save failures, clear stale status data and improve validation, navigation and mobile save controls.
+
 ## [3.6.1] - 2026-10-29
 
 ### Security

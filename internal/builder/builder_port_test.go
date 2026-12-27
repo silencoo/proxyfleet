@@ -118,3 +118,30 @@ func TestBuildHysteria2DecodesEscapedPassword(t *testing.T) {
 		t.Fatalf("options = %+v", opts)
 	}
 }
+
+func TestClashHTTPPreservesTLSAndEscapedCredentials(t *testing.T) {
+	nodes, err := config.ParseSubscriptionContent(`proxies: # provider list
+  - name: Test HTTP
+    type: http
+    server: "2001:db8::1"
+    tls: true
+    sni: "origin.example"
+    skip-cert-verify: false
+    username: "user@name"
+    password: "space #@:!"
+`)
+	if err != nil || len(nodes) != 1 {
+		t.Fatal("could not parse provider entry", err)
+	}
+	u, err := url.Parse(nodes[0].URI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := buildHTTPProxyOptions(u, true)
+	if err != nil || opts.Server != "2001:db8::1" || opts.ServerPort != 443 || opts.Username != "user@name" || opts.Password != "space #@:!" {
+		t.Fatal("credentials or address changed on import", err)
+	}
+	if opts.TLS == nil || !opts.TLS.Enabled || opts.TLS.Insecure || opts.TLS.ServerName != "origin.example" {
+		t.Fatal("import changed TLS policy")
+	}
+}

@@ -33,7 +33,8 @@ for (const [locale, width] of [['zh',390], ['en',1280]]) {
     await expect.poll(()=>page.locator('#settingsTab form').evaluate(el=>el.inert)).toBe(false);
     await policy.selectOption('override');
     await expect(page.locator('#settingsSaveStatus')).toContainText(locale==='zh'?'未保存':'Unsaved');
-    await expect(page.locator('#certVerifyModeHelp')).toContainText(locale==='zh'?'所有节点使用全局开关':'all nodes use the global checkbox');
+    await expect(page.locator('#certVerifyModeHelp')).toContainText(locale==='zh'?'所有节点使用全局开关':'all nodes use the global switch');
+    await expect(checkbox).toHaveRole('switch');
     await policy.scrollIntoViewIfNeeded();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await page.screenshot({path:testInfo.outputPath('certificate-policy.png')});

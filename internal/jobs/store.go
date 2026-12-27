@@ -83,6 +83,7 @@ type Status struct {
 }
 
 type Access struct {
+	BindingReason     string         `json:"binding_reason,omitempty"`
 	FailoverAvailable bool           `json:"failover_available,omitempty"` // Dial may attempt recovery; not a committed migration.
 	Job               string         `json:"job"`
 	Mode              string         `json:"mode"`
@@ -106,6 +107,7 @@ type Access struct {
 
 // SessionInfo is a read-only view of an existing binding, without credentials.
 type SessionInfo struct {
+	BindingReason     string         `json:"binding_reason,omitempty"`
 	LastUsedAt        time.Time      `json:"last_used_at,omitzero"`
 	ActiveConnections int            `json:"active_connections"`
 	ReclaimAt         time.Time      `json:"reclaim_at,omitzero"`
@@ -238,6 +240,7 @@ func PolicyWithCertVerifyMode(j config.JobConfig, profile config.ProfileConfig, 
 	// Explicitly enabling/disabling recovery applies to existing bindings without
 	// renewing them or invalidating their original candidate/security policy.
 	j.FailurePolicy = ""
+	j.PinContinuity = "" // Existing strict pins keep their policy and revision.
 	// Authentication rotation is not a node-selection policy change.
 	j.Password, j.Ingress = "", ""
 	j.Selection = j.EffectiveSelection()

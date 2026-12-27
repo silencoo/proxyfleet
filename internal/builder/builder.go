@@ -1,6 +1,7 @@
 package builder
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1538,7 +1539,7 @@ func buildHTTPProxyOptions(u *url.URL, skipCertVerify bool) (option.HTTPOutbound
 		opts.OutboundTLSOptionsContainer = option.OutboundTLSOptionsContainer{
 			TLS: &option.OutboundTLSOptions{
 				Enabled:    true,
-				ServerName: u.Hostname(),
+				ServerName: cmp.Or(u.Query().Get("sni"), u.Hostname()),
 				Insecure:   nodeSkipCertVerify(u.Query(), skipCertVerify),
 			},
 		}

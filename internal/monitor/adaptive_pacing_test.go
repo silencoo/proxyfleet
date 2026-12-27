@@ -173,3 +173,26 @@ func TestAdaptivePassiveGraceRequiresCurrentHealthyEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestActivationBorrowsPacingButHonorsProbeCaps(t *testing.T) {
+	for _, caps := range [][2]int{{3, 9}, {9, 3}} {
+		m, err := NewManager(Config{ProbeMode: "adaptive", ProbeBatchSize: 1, ProbeMaxPerHour: caps[0], ProbeMaxPerDay: caps[1]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(m.Stop)
+		now := time.Now()
+		if got := m.reserveForMinimum(10, 2, now); got != 2 {
+			t.Fatalf("validation reserved %d probes", got)
+		}
+		if got := m.reserveProbeBudget(10, now); got != 0 {
+			t.Fatal("periodic pass ignored activation debt")
+		}
+		if got := m.reserveForMinimum(10, 5, now); got != 1 {
+			t.Fatalf("fixed cap ignored, reserved %d more probes", got)
+		}
+		if got := m.reserveForMinimum(10, 2, now); got != 0 {
+			t.Fatal("exhausted budget allowed a probe")
+		}
+	}
+}

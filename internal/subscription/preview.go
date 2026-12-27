@@ -168,6 +168,11 @@ func (m *Manager) ApplyPreview(ctx context.Context, token string, expectedRevisi
 	m.status.NodesModified = false
 	m.status.NodeCount = len(committed.Nodes)
 	m.mu.Unlock()
+	// The WebUI applies a preview without going through updateConfig. Wake a
+	// sleeping scheduler too (including when the last source was disabled).
+	if m.startLoop() {
+		m.notifyConfigChanged()
+	}
 	return nil
 }
 

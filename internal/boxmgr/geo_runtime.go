@@ -466,6 +466,29 @@ func (m *Manager) installGeoPools(
 	cfg *config.Config,
 	results map[string]exitRegionResult,
 ) (option.Options, error) {
+	updated, err := geoPoolOptions(runtimeOptions, cfg, results)
+	if err != nil {
+		return option.Options{}, err
+	}
+	_, oldPools := splitRuntimeOutbounds(runtimeOptions)
+	_, desiredPools := splitRuntimeOutbounds(updated)
+	if err := applyGeoPoolChanges(
+		desiredPools,
+		oldPools,
+		func(outbound option.Outbound) error {
+			return createRuntimeOutbound(runtimeCtx, instance, outbound)
+		},
+		instance.Outbound().Remove,
+	); err != nil {
+		return option.Options{}, err
+	}
+
+	return updated, nil
+}
+
+// Rebuild the global and regional options together. A settings-only reload
+// must retain observed exit locations while applying new pool parameters.
+func geoPoolOptions(runtimeOptions option.Options, cfg *config.Config, results map[string]exitRegionResult) (option.Options, error) {
 	_, oldPools := splitRuntimeOutbounds(runtimeOptions)
 	globalOutbound, ok := oldPools[pool.Tag]
 	if !ok {
@@ -531,17 +554,6 @@ func (m *Manager) installGeoPools(
 				SkipStartupProbe: true,
 			},
 		}
-	}
-
-	if err := applyGeoPoolChanges(
-		desiredPools,
-		oldPools,
-		func(outbound option.Outbound) error {
-			return createRuntimeOutbound(runtimeCtx, instance, outbound)
-		},
-		instance.Outbound().Remove,
-	); err != nil {
-		return option.Options{}, err
 	}
 
 	updated := runtimeOptions

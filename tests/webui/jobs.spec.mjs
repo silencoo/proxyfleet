@@ -131,6 +131,7 @@ test('policy summary distinguishes finite lifetimes, failover, direct ingress an
   await expect(policy).toContainText('48h · survives restarts');
   await expect(policy).toContainText('4 accounts per app');
   await expect(policy).toContainText('Failover · change node automatically');
+  await expect(policy.locator('[data-policy="strict"]')).toHaveText('Enforce current rules');
   await expect(policy).not.toContainText('Permanent');
   await expect(page.locator('[data-status-job="catalog"]')).not.toContainText('New binding lifetime');
   Object.assign(state.jobs[0],{ingress:'direct',endpoint:'',failure_policy:'strict',max_accounts_per_node:0});
@@ -261,11 +262,14 @@ for(const body of ['<html>gateway response</html>','{}'])test(`invalid settings 
   await page.locator('#settingsTab').getByRole('button',{name:'重新载入设置',exact:true}).click();
   await expect(page.locator('#settingsSaveStatus')).toContainText('设置加载失败');
   await expect(page.locator('#job-1-concurrency')).toHaveValue('17');
-  await save(page);expect(state.saves).toHaveLength(0);
+  await expect(page.locator('#job-1-concurrency')).toBeDisabled();
+  await expect(page.locator('#settingsTab button[type="submit"]')).toBeDisabled();
+  expect(state.saves).toHaveLength(0);
   await page.unroute('**/api/settings');
   await page.locator('#settingsTab').getByRole('button',{name:'重新载入设置',exact:true}).click();
   await expect(page.locator('#settingsSaveStatus')).toHaveText('');
   await expect(page.locator('#job-1-concurrency')).toHaveValue('17');
+  await expect(page.locator('#job-1-concurrency')).toBeEnabled();
 });
 
 test('saves every job field with Profile and Endpoint in one revision-checked update',async({page})=>{
@@ -929,4 +933,81 @@ test('failover history is escaped and malformed history is rejected',async({page
  const state=await setup(page);state.sessions[0].failover_count=1;state.sessions[0].last_failover={at:'2026-10-16T18:00:00Z',from_node:'old',to_node:'node-1',from_name:'<img src=x onerror="window.__bad=true">',reason:'dial_failed'};
  await jobs(page);const history=page.locator('.job-failover-history').first();await history.locator('summary').first().click();await expect(history).toContainText('<img');await expect(history.locator('img')).toHaveCount(0);expect(await page.evaluate(()=>window.__bad)).toBeUndefined();
  state.sessions[0].last_failover.at={bad:true};await page.locator('[data-session-search]').fill('account');await expect(page.locator('[data-session-error]')).not.toHaveText('');
+});
+
+for (const [locale,width] of [['zh',390],['en',1280]]) test(`subscription rename continuity and binding reasons in ${locale}`, async ({page},testInfo)=>{
+  const state=await setup(page,{locale,width});
+  await settings(page);
+  await page.locator('[data-job-row]').first().locator('summary').first().click();
+  const choice=page.locator('#job-0-pin_continuity');
+  await expect(choice).toHaveValue('');
+  await choice.focus();
+  await expect(choice).toBeFocused();
+  await choice.selectOption('verified');
+  await expect(page.locator('#job-0-continuity-help')).toContainText('api.ipify.org');
+  await choice.selectOption('rename');
+  await expect(page.locator('#job-0-continuity-help')).toContainText(locale==='en'?'Existing accounts':'已有绑定');
+  await page.locator('[data-pinned-fields]').first().evaluate(el=>el.scrollIntoView({block:'center'}));
+  await page.screenshot({path:testInfo.outputPath('continuity-settings.png')});
+  await save(page);
+  await expect.poll(()=>state.saves.length).toBe(1);
+  expect(state.saves[0].body.jobs[0].pin_continuity).toBe('rename');
+  expect(state.saves[0].body.jobs[1]).not.toHaveProperty('pin_continuity');
+  Object.assign(state.sessions[0],{state:'paused',binding_reason:'node_missing',node_name:'',node:'node-missing-0001'});
+  Object.assign(state.sessions[1],{binding_reason:'name_retained',node_name:'Tokyo 02 · Premium',active_connections:3});
+  Object.assign(state.sessions[2],{state:'paused',binding_reason:'blacklisted',node_name:'A'.repeat(110)});
+  await jobs(page);
+  await expect(page.locator('[data-status-job="accounts"]')).toContainText(locale==='en'?'after rename':'改名后保留');
+  await page.locator('[data-jump-bindings]').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#bindingListTitle')).toBeFocused();
+  const rows=page.locator('.job-session-table tbody tr');
+  await expect(rows.nth(0)).toContainText(locale==='en'?'missing from':'已不在');
+  await expect(rows.nth(1)).toContainText(locale==='en'?'Same node ID':'原节点 ID');
+  await expect(rows.nth(2)).toContainText(locale==='en'?'blacklist':'黑名单');
+  await expect(page.locator('.binding-totals [data-state=paused]')).toContainText('2');
+  expect(await page.locator('.job-table-wrap').evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:testInfo.outputPath('continuity-bindings.png')});
+  expect(state.migrations).toHaveLength(0);
+});
+
+test('verified alias setting requires permanent bindings and strict selection',async({page})=>{
+  const state=await setup(page,{locale:'en'});
+  await settings(page);
+  await page.locator('[data-job-row]').first().locator('summary').first().click();
+  const choice=page.locator('#job-0-pin_continuity');
+  const ttl=page.locator('#job-0-session_ttl');
+  await ttl.fill('24h');
+  await expect(choice.locator('[value="verified"]')).toBeDisabled();
+  await ttl.fill('0');
+  await choice.selectOption('verified');
+  await page.locator('#job-0-failure_policy').selectOption('failover');
+  await expect(choice).toBeHidden();
+  await save(page);
+  await expect.poll(()=>state.saves.length).toBe(1);
+  expect(state.saves[0].body.jobs[0]).not.toHaveProperty('pin_continuity');
+});
+
+test('access helper keeps strict pauses closed and explains an allowed failover', async ({page})=>{
+  const state=await setup(page,{locale:'en'});
+  await jobs(page);
+  const access={job:'accounts',mode:'pinned',session:'test-id',state:'paused',node:'node-1',
+    binding_reason:'node_missing',failover_available:true,proxy_url:'http://127.0.0.1:2333',permanent:true,concurrency:8,timeout:'15s'};
+  await page.route('**/api/jobs/accounts/acquire',route=>route.fulfill({json:access}));
+  const acquire=async()=>{
+    await page.locator('#jobAccessSession').fill('test-id');
+    await page.locator('[data-acquire-job]').click();
+    await expect(page.locator('[data-access-result]')).toContainText('missing from');
+  };
+  await acquire();
+  await expect(page.locator('[data-access-output]')).toBeHidden();
+  state.jobs[0].failure_policy='failover';
+  await page.locator('[data-reload-jobs]').click();
+  await expect(page.locator('[data-status-job="accounts"]')).toContainText('Failover');
+  await acquire();
+  await expect(page.locator('[data-access-output]')).toBeVisible();
+  await expect(page.locator('#jobAccessURL')).toHaveAttribute('type','password');
+  await expect(page.locator('[data-access-result]')).toContainText('next connection');
+  expect(state.migrations).toEqual([]);
 });

@@ -142,8 +142,15 @@ class SubscriptionController implements SubscriptionsModule {
     translateTree(this.mount);
   }
 
+  // Loading source statistics re-renders the rows without editing the draft.
+  // Only actual additions and removals should update the form's save status.
+  private changeSources(next: SubscriptionSource[]): void {
+    this.sources = next;
+    this.renderRows();
+    this.mount.dispatchEvent(new Event('settings-structure-change', {bubbles:true}));
+  }
+
   private renderRows(): void {
-    queueMicrotask(() => this.mount.dispatchEvent(new Event('settings-structure-change', {bubbles:true})));
     const list = this.mount.querySelector<HTMLElement>('[data-source-list]');
     if (!list) return;
     if (!this.sources.length) {
@@ -159,7 +166,7 @@ class SubscriptionController implements SubscriptionsModule {
         <div class="subscription-source-head">
           <div class="subscription-source-title"><span class="subscription-source-index">${String(index + 1).padStart(2, '0')}</span><strong>${escapeHTML(source.name)}</strong><span class="badge ${state[1]}" data-source-state>${state[0]}</span>${source.has_headers ? '<span class="badge badge-offline" title="请求头已保存在配置中；WebUI 不会回显敏感值">自定义 Header</span>' : ''}</div>
           <div class="subscription-source-actions">
-            <label for="${id}-enabled"><input id="${id}-enabled" type="checkbox" data-field="enabled" ${source.enabled ? 'checked' : ''}> 启用</label>
+            <label for="${id}-enabled"><input id="${id}-enabled" type="checkbox" role="switch" data-field="enabled" ${source.enabled ? 'checked' : ''}> 启用</label>
             <button type="button" class="btn btn-sm" data-refresh-source="${index}" ${!source.enabled || !status ? 'disabled title="保存并完成一次全量刷新后可独立刷新"' : ''}><svg class="icon"><use href="#i-refresh"></use></svg><span>刷新此源</span></button>
             <button type="button" class="btn btn-sm btn-danger" data-remove-source="${index}"><svg class="icon"><use href="#i-trash"></use></svg><span>删除</span></button>
           </div>
@@ -197,8 +204,7 @@ class SubscriptionController implements SubscriptionsModule {
       const names = new Set(current.map(source => source.name));
       let number = current.length + 1;
       while (names.has(`source-${number}`)) number += 1;
-      this.sources = [...current, {name:`source-${number}`, url:'', enabled:true, refresh_interval:''}];
-      this.renderRows();
+      this.changeSources([...current, {name:`source-${number}`, url:'', enabled:true, refresh_interval:''}]);
       const row = this.mount.querySelector<HTMLElement>('[data-subscription-source]:last-child');
       if (row) row.dataset.dirty = 'true';
       row?.querySelector<HTMLInputElement>('[data-field="name"]')?.focus();
@@ -211,8 +217,7 @@ class SubscriptionController implements SubscriptionsModule {
       const source = current[index];
       const confirmed = await (window.requestConfirmation?.(tr('删除订阅源'), tr('确定删除 {name}？保存后该来源的缓存节点会从候选池移除。', {name: source?.name || tr('这个订阅源')}), tr('删除')) ?? Promise.resolve(false));
       if (!confirmed) return;
-      this.sources = current.filter((_, itemIndex) => itemIndex !== index);
-      this.renderRows();
+      this.changeSources(current.filter((_, itemIndex) => itemIndex !== index));
       return;
     }
     const toggle = target.closest<HTMLButtonElement>('[data-toggle-source-url]');

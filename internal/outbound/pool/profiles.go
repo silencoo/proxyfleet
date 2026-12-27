@@ -15,6 +15,7 @@ import (
 type compiledProfile struct {
 	name       string
 	allowed    map[string]struct{}
+	renameOnly map[string]bool
 	minQuality float64
 }
 
@@ -56,6 +57,14 @@ func compileProfiles(options []ProfileOptions, metadata map[string]MemberMeta) (
 				}
 			}
 			if !nameMatcher.Match(member.Name).Allowed {
+				// Only positive name filters may be grandfathered, and only for
+				// an existing subscription binding under the exact same policy.
+				if member.Source == string(config.NodeSourceSubscription) && !nameMatcher.Excludes(member.Name) {
+					if profile.renameOnly == nil {
+						profile.renameOnly = make(map[string]bool)
+					}
+					profile.renameOnly[tag] = true
+				}
 				continue
 			}
 			profile.allowed[tag] = struct{}{}

@@ -147,6 +147,12 @@ func (s *Store) BeginFailover(j config.JobConfig, policy string, expected Lease,
 // Manual migration, release/reacquire and runtime cutover always win over a late
 // dial. A failed write leaves identity, history and cooldown unchanged.
 func (a *FailoverAttempt) Commit() (Lease, func(), error) {
+	return a.CommitMeasured(0)
+}
+
+// CommitMeasured rechecks an automatic job's latest target measurement under
+// the same lock that publishes the replacement. Manual selection passes zero.
+func (a *FailoverAttempt) CommitMeasured(maxAge time.Duration) (Lease, func(), error) {
 	s := a.store
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -164,6 +170,16 @@ func (a *FailoverAttempt) Commit() (Lease, func(), error) {
 	}
 	if old.Policy != r.policy || old.Expired(time.Now()) {
 		return Lease{}, nil, ErrConflict
+	}
+	if maxAge > 0 {
+		v := s.scores[r.policy]
+		if v == nil {
+			return Lease{}, nil, ErrUnavailable
+		}
+		m, measured := v.values[r.target.Node]
+		if !measured || !m.Success || m.SuccessRate <= 0 || time.Since(m.CheckedAt) > maxAge {
+			return Lease{}, nil, ErrUnavailable
+		}
 	}
 	if r.committed != "" && old.Version() == r.committed {
 		return old, s.holdLocked(key, old), nil

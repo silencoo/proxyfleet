@@ -144,3 +144,17 @@ func normalizeProfileRules(profileName, group string, values []string) ([]string
 	}
 	return result, nil
 }
+
+// Excludes checks explicit denials independently of the earlier ANY/MUST
+// admission rules. Renaming an existing binding never cancels a denial.
+func (m *ProfileNameMatcher) Excludes(name string) bool {
+	if m == nil {
+		return false
+	}
+	for _, r := range m.mustNot {
+		if r.regex.MatchString(name) {
+			return true
+		}
+	}
+	return false
+}

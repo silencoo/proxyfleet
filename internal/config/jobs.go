@@ -16,6 +16,7 @@ type JobConfig struct {
 	Mode               string `yaml:"mode" json:"mode"`
 	Selection          string `yaml:"selection" json:"selection"`
 	FailurePolicy      string `yaml:"failure_policy,omitempty" json:"failure_policy,omitempty"`
+	PinContinuity      string `yaml:"pin_continuity,omitempty" json:"pin_continuity,omitempty"`
 	Profile            string `yaml:"profile" json:"profile"`
 	Ingress            string `yaml:"ingress,omitempty" json:"ingress,omitempty"`
 	Password           string `yaml:"password,omitempty" json:"password,omitempty"`
@@ -39,6 +40,8 @@ type JobConfig struct {
 const (
 	JobSelectionManual = "manual"
 	JobSelectionAuto   = "auto"
+	PinRename          = "rename"
+	PinVerified        = "verified"
 	JobFailureStrict   = "strict"
 	JobFailureFailover = "failover"
 )
@@ -141,6 +144,16 @@ func (c *Config) NormalizeJobs() error {
 		}
 		if j.Selection != JobSelectionManual && j.Selection != JobSelectionAuto {
 			return fmt.Errorf("job %q selection must be manual or auto", j.Name)
+		}
+		j.PinContinuity = strings.ToLower(strings.TrimSpace(j.PinContinuity))
+		switch j.PinContinuity {
+		case "":
+		case PinRename, PinVerified:
+			if j.Mode != "pinned" || j.FailurePolicy != JobFailureStrict || j.AutomaticSelection() {
+				return fmt.Errorf("job %q pin_continuity requires strict, manually selected pinned mode", j.Name)
+			}
+		default:
+			return fmt.Errorf("job %q invalid pin_continuity (use rename or verified)", j.Name)
 		}
 		j.Profile = strings.ToLower(strings.TrimSpace(j.Profile))
 		j.Endpoint = strings.ToLower(strings.TrimSpace(j.Endpoint))
@@ -253,6 +266,9 @@ func (c *Config) NormalizeJobs() error {
 			if err != nil || d < field.min || d > field.max {
 				return fmt.Errorf("job %q has an invalid duration", j.Name)
 			}
+		}
+		if j.PinContinuity == PinVerified && (j.LeaseTTL() != 0 || j.DirectIngress()) {
+			return fmt.Errorf("job %q verified continuity requires permanent shared or endpoint bindings", j.Name)
 		}
 		if j.IdleTimeout() > 0 && (j.Mode != "pinned" || j.DirectIngress()) {
 			return fmt.Errorf("job %q: session_idle_timeout requires pinned shared or endpoint ingress", j.Name)

@@ -148,6 +148,79 @@ An empty/unavailable Profile fails closed. Profile membership can change as your
 inventory changes; an existing pinned session retains its node or pauses if that
 node is no longer eligible under the default `failure_policy: strict`. Opt-in transport recovery is described below.
 
+## Subscription updates and strict bindings
+
+A display name is separate from the node ID. For example, an update from
+`#Tokyo-01` to `#JP-01` keeps the ID when the connection details stay the
+same. If the Profile requires `^Tokyo`, the new name fails that filter.
+Only new connections for the affected account pause. Its reservation is
+still saved, and other eligible accounts can continue.
+
+```mermaid
+flowchart TD
+    auth["Shared or dedicated endpoint authenticates the application"] --> mode{"Connection mode"}
+    mode -->|Pooled| pool["Choose a healthy Profile candidate for this connection"]
+    mode -->|Pinned| lookup{"Saved application + account binding?"}
+    lookup -->|No| assign["Require eligible Profile node and capacity, then save its ID"]
+    lookup -->|Yes| valid{"Current policy and unexpired binding?"}
+    valid -->|No| review["Review policy or expiry before reconnecting"]
+    valid -->|Yes| same{"Original node ID present?"}
+    same -->|Yes| match{"Profile still matches?"}
+    match -->|Yes| health{"Healthy and eligible?"}
+    match -->|No| rename{"Only positive name filters failed and rename retention enabled?"}
+    rename -->|Yes| health
+    rename -->|No| pause["Pause this account and keep the saved binding"]
+    same -->|No| alias{"Verified AnyTLS replacement accepted during refresh?"}
+    alias -->|Yes| health
+    alias -->|No| pause
+    health -->|Yes| route["Connect through the bound node"]
+    health -->|No| pause
+    assign -->|Assigned| route
+    assign -->|No capacity or no matching node| reject["Reject the new account"]
+```
+
+The diagram follows `failure_policy: strict`. Direct node ports require
+the management API to create and check bindings. A client already holding
+a direct URL connects to that port independently of these checks.
+
+In **Applications → Configure applications → Account bindings → Subscription
+updates**, choose a rule for each manually selected, strictly pinned application.
+To preserve an existing node through a display rename, keep the application
+name, Profile and other settings unchanged and add this field to its YAML entry.
+
+```yaml
+pin_continuity: rename
+```
+
+| Setting | Existing account on refresh |
+|---|---|
+| Omitted (default) | Keep the same ID while the node satisfies the current Profile. |
+| `rename` | Allow an existing subscription node with the same ID to miss positive name rules (`name_regex`, `any`, `must`). New accounts must still match. |
+| `verified` | Include rename retention and allow a narrowly verified AnyTLS hostname replacement for permanent bindings through shared or dedicated endpoints. |
+
+Changing just this setting preserves the binding revision and expiry.
+A `must_not` match, a region, source or protocol mismatch, a low quality
+score, a ban or a cooldown still blocks use. Automatic target selection
+continues to require the full Profile and a successful current benchmark.
+A node ID alone cannot guarantee that the provider will keep its public IP.
+
+Verification needs one enabled subscription. At startup or on an in-place
+refresh, only a unique, same-name AnyTLS replacement with a changed first
+DNS label qualifies. Credentials, SNI, port, other connection parameters
+and public DNS address sets must match. Both routes must return the same
+public exit IP from `https://api.ipify.org/`. This discloses their exit
+addresses to that service. The replacement must pass health, Profile,
+capacity and revision checks. Missing evidence leaves the binding in place.
+An exit IP shared by several nodes is never enough to move an account.
+
+**Applications → View bindings** and the session and access APIs report
+`binding_reason` when available. `name_mismatch` means the ID is still
+present but the current name fails a positive filter. `name_retained`
+confirms continued use of that ID. `node_missing` means the original ID is
+absent. Check the subscription or restore the original node before deciding
+whether to migrate. Stop the account and close its tunnels before a manual
+migration. Releasing the account can give it a different node on next use.
+
 ## Opt-in application failover
 
 Candidate selection and node-failure policy are independent. Existing applications
@@ -381,8 +454,9 @@ the application's login state explicitly. Alternatively use a new session ID wit
 a fresh application session, and clean up the old assignment later. Even expired
 IDs never silently rebind. `/release` ends the binding, so old clients must stop
 using that ID before another client reuses it.
-Under `failure_policy: strict` (the default), there is no automatic node switch
-for an existing session. This remains the recommended policy for account identities.
+Strict bindings retain the assigned ID unless you explicitly enable and pass
+[verified hostname replacement](#subscription-updates-and-strict-bindings)
+or migrate the account yourself.
 
 Existing installations: explicit `session_ttl: 30m` or other finite values retain
 their meaning. Set `session_ttl: "0"` for new permanent bindings, then use a

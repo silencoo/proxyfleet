@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"reflect"
 	"regexp"
 	"sort"
@@ -362,13 +363,22 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.updateHealthPersistence(cfg)
 
 	// Start periodic health check after nodes are registered.
-	m.startPeriodicHealthChecks()
+	initialMinimum := 0
+	if cfg.SubscriptionQuarantineNewNodesValue() {
+		initialMinimum = cfg.MinAvailableNodeThreshold(len(cfg.Nodes))
+	}
+	m.startPeriodicHealthChecks(initialMinimum)
 
 	// Wait for initial health check if min nodes configured. A startup-fetched
 	// subscription is not allowed to replace the restart cache unless this
 	// generation reaches the configured availability threshold.
 	startupHealthAccepted := true
-	if cfg.SubscriptionQuarantineNewNodesValue() && cfg.MinAvailableNodeThreshold(len(cfg.Nodes)) > 0 {
+	if initialMinimum > 0 && strings.EqualFold(strings.TrimSpace(m.monitorCfg.ProbeMode), "manual") {
+		// Manual mode never starts an automatic sweep. Do not wait for one
+		// or overwrite a known-good restart cache with unverified nodes.
+		available, _ := m.availableNodeCount()
+		startupHealthAccepted = available >= initialMinimum
+	} else if initialMinimum > 0 {
 		timeout := cfg.SubscriptionRefresh.HealthCheckTimeout
 		if timeout <= 0 {
 			timeout = defaultHealthCheckTimeout
@@ -410,7 +420,7 @@ func (m *Manager) Start(ctx context.Context) error {
 
 	if startupHealthAccepted && len(previousNodes) > 0 {
 		resumeJobAssignments()
-		m.reconcileAliases(ctx, built.ctx, built.box, cfg, previousNodes, true)
+		m.reconcileAliases(ctx, built.ctx, built.box, cfg, previousNodes, true, aliasPolicies(cfg))
 	}
 	started = true
 	return nil
@@ -766,7 +776,7 @@ func (m *Manager) reloadManagementOnlyRuntimeLocked(
 	if monitorServer != nil {
 		monitorServer.SetConfig(committedCfg)
 	}
-	m.startPeriodicHealthChecks()
+	m.startPeriodicHealthChecks(0)
 	m.logger.Infof("first proxy runtime started successfully with %d nodes", len(newCfg.Nodes))
 	return nil
 }
@@ -843,6 +853,21 @@ func (m *Manager) reloadNodesInPlace(
 	}
 
 	oldBase, oldPools := splitRuntimeOutbounds(oldOptions)
+	if newCfg.GeoIP.Enabled {
+		// canReloadNodesInPlace requires unchanged nodes and GeoIP config.
+		global, ok := oldPools[pool.Tag].Options.(*pool.Options)
+		if !ok {
+			return errRuntimeReloadUnsupported
+		}
+		locations := make(map[string]exitRegionResult, len(global.Metadata))
+		for tag, meta := range global.Metadata {
+			locations[tag] = exitRegionResult{ExitIP: meta.ExitIP, Region: geoip.RegionInfo{Code: meta.Region, Country: meta.Country}}
+		}
+		desiredOptions, err = geoPoolOptions(desiredOptions, newCfg, locations)
+		if err != nil {
+			return err
+		}
+	}
 	desiredBase, desiredPools := splitRuntimeOutbounds(desiredOptions)
 	oldInbounds := runtimeInboundMap(oldOptions.Inbounds)
 	desiredInbounds := runtimeInboundMap(desiredOptions.Inbounds)
@@ -957,6 +982,25 @@ func (m *Manager) reloadNodesInPlace(
 		return cause
 	}
 
+	// An endpoint rename changes the inbound tag but can keep the same
+	// socket. Detach only displaced owners, recording their inverses before
+	// any creations so rollback frees the new sockets before rebinding.
+	newOwners := make(map[netip.AddrPort]string)
+	for tag, inbound := range desiredInbounds {
+		newOwners[inboundSocket(inbound)] = tag
+	}
+	for _, tag := range sortedMapKeys(oldInbounds) {
+		previous := oldInbounds[tag]
+		socket := inboundSocket(previous)
+		if socket.Port() == 0 || newOwners[socket] == "" || newOwners[socket] == tag {
+			continue
+		}
+		inboundChanges = append(inboundChanges, inboundChange{tag: tag, previous: previous, existed: true})
+		if err := instance.Inbound().Remove(tag); err != nil {
+			return failRuntimeSwitch(fmt.Errorf("release inbound %s: %w", tag, err))
+		}
+		delete(oldInbounds, tag)
+	}
 	for _, tag := range sortedMapKeys(desiredInbounds) {
 		desired := desiredInbounds[tag]
 		previous, existed := oldInbounds[tag]
@@ -1016,6 +1060,11 @@ func (m *Manager) reloadNodesInPlace(
 		m.applyLiveProbeSettings(oldCfg)
 		return failRuntimeSwitch(err)
 	}
+	// Administrative bans can land between validation and publication.
+	if len(validatedProbes) > 0 && pool.RoutableProbeCount(validatedProbes) < newCfg.MinAvailableNodeThreshold(len(validatedProbes)) {
+		m.applyLiveProbeSettings(oldCfg)
+		return failRuntimeSwitch(errors.New("routing health changed before cutover"))
+	}
 	markCommitted, releaseCommitBarrier, err := commitguard.Acquire(ctx)
 	if err != nil {
 		m.applyLiveProbeSettings(oldCfg)
@@ -1056,9 +1105,9 @@ func (m *Manager) reloadNodesInPlace(
 		}
 	}
 
-	if len(removedBaseTags) > 0 && len(addedBaseTags) > 0 && verifyOnReload(oldCfg, newCfg) {
+	if policies := reloadAliasPolicies(oldCfg, newCfg); len(removedBaseTags) > 0 && len(addedBaseTags) > 0 && len(policies) > 0 {
 		resumeJobAssignments()
-		m.reconcileAliases(ctx, runtimeCtx, instance, newCfg, oldCfg.Nodes, false)
+		m.reconcileAliases(ctx, runtimeCtx, instance, newCfg, oldCfg.Nodes, false, policies)
 	}
 	m.scheduleRuntimeDrains(instance, draining, oldBase, drainTimeout)
 	if newCfg.GeoIP.Enabled {
@@ -1092,6 +1141,23 @@ func splitRuntimeOutbounds(options option.Options) (map[string]option.Outbound, 
 		}
 	}
 	return base, pools
+}
+
+func inboundSocket(i option.Inbound) netip.AddrPort {
+	var opts *option.HTTPMixedInboundOptions
+	switch v := i.Options.(type) {
+	case *option.HTTPMixedInboundOptions:
+		opts = v
+	case *sessionin.SharedOptions:
+		opts = &v.HTTPMixedInboundOptions
+	default:
+		return netip.AddrPort{}
+	}
+	var addr netip.Addr
+	if opts.Listen != nil {
+		addr = netip.Addr(*opts.Listen).Unmap()
+	}
+	return netip.AddrPortFrom(addr, opts.ListenPort)
 }
 
 func runtimeInboundMap(inbounds []option.Inbound) map[string]option.Inbound {
@@ -1198,14 +1264,11 @@ func (m *Manager) preflightCandidateSet(ctx context.Context, instance *box.Box, 
 		wg.Wait()
 		close(results)
 	}()
-	available := 0
 	validated := make([]pool.ValidatedProbe, 0, len(tags))
 	for result := range results {
 		validated = append(validated, result)
-		if result.Err == nil {
-			available++
-		}
 	}
+	available := pool.RoutableProbeCount(validated)
 	if available < minimum {
 		return nil, fmt.Errorf("health check rejected candidate before cutover: %d/%d nodes available (need >= %d)", available, len(tags), minimum)
 	}
@@ -2432,7 +2495,7 @@ func (m *Manager) availableNodeCount() (int, int) {
 	total := len(snapshots)
 	available := 0
 	for _, snap := range snapshots {
-		if snap.InitialCheckDone && snap.Available {
+		if snap.InitialCheckDone && snap.Available && !snap.Blacklisted && !snap.CoolingDown {
 			available++
 		}
 	}
@@ -2504,7 +2567,7 @@ func (m *Manager) applyConfigSettings(cfg *config.Config) {
 	m.minAvailableNodes = cfg.MinAvailableNodeThreshold(len(cfg.Nodes))
 }
 
-func (m *Manager) startPeriodicHealthChecks() {
+func (m *Manager) startPeriodicHealthChecks(minimum int) {
 	m.mu.Lock()
 	var monitorToStart *monitor.Manager
 	if m.monitorMgr != nil && !m.healthCheckStarted {
@@ -2513,7 +2576,7 @@ func (m *Manager) startPeriodicHealthChecks() {
 	}
 	m.mu.Unlock()
 	if monitorToStart != nil {
-		monitorToStart.StartConfiguredPeriodicHealthCheck()
+		monitorToStart.StartConfiguredHealthChecks(minimum)
 	}
 }
 

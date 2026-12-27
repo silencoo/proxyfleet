@@ -172,9 +172,9 @@ class ProfileController implements ProfilesModule {
       <section class="panel access-panel" style="margin-bottom:16px">
         <div class="panel-header"><div><div class="panel-title">访问助手</div><div class="field-help">生成 HTTP / SOCKS5 URI 与 curl 命令；复制内容来自当前运行配置。</div></div><span class="badge badge-offline" data-access-status>读取中</span></div>
         <div class="access-grid">
-          <div class="form-group"><label>Endpoint</label><select class="setting-input" data-access-endpoint><option value="">默认入口</option></select></div>
-          <div class="form-group"><label>协议</label><select class="setting-input" data-access-scheme><option value="http">HTTP</option><option value="socks5">SOCKS5</option></select></div>
-          <div class="form-group"><label>Profile</label><select class="setting-input" data-access-profile><option value="">全部节点</option></select></div>
+          <div class="form-group"><label for="accessEndpoint">Endpoint</label><select id="accessEndpoint" class="setting-input" data-access-endpoint><option value="">默认入口</option></select></div>
+          <div class="form-group"><label for="accessScheme">协议</label><select id="accessScheme" class="setting-input" data-access-scheme><option value="http">HTTP</option><option value="socks5">SOCKS5</option></select></div>
+          <div class="form-group"><label for="accessProfile">Profile</label><select id="accessProfile" class="setting-input" data-access-profile><option value="">全部节点</option></select></div>
           <div class="form-group access-output"><label>代理 URI</label><div class="copy-row"><input class="setting-input tt-mono" data-access-uri readonly><button type="button" class="btn btn-sm" data-copy="uri"><svg class="icon"><use href="#i-copy"></use></svg><span>复制</span></button></div></div>
           <div class="form-group access-output"><label>curl</label><div class="copy-row"><input class="setting-input tt-mono" data-access-curl readonly><button type="button" class="btn btn-sm" data-copy="curl"><svg class="icon"><use href="#i-copy"></use></svg><span>复制</span></button></div></div>
         </div>
@@ -201,7 +201,7 @@ class ProfileController implements ProfilesModule {
             <div class="form-group"><label for="${id}-regions">地域（逗号分隔）</label><input id="${id}-regions" class="setting-input" data-field="regions" value="${escapeHTML(profile.regions.join(', '))}" placeholder="hk, sg"></div>
             <div class="form-group"><label for="${id}-protocols">协议</label><input id="${id}-protocols" class="setting-input" data-field="protocols" value="${escapeHTML(profile.protocols.join(', '))}" placeholder="vless, hysteria2"></div>
             <div class="form-group"><label for="${id}-sources">来源</label><input id="${id}-sources" class="setting-input" data-field="sources" value="${escapeHTML(profile.sources.join(', '))}" placeholder="subscription"></div>
-            <div class="form-group"><label for="${id}-quality">最低质量分</label><input id="${id}-quality" type="number" min="0" max="100" class="setting-input" data-field="min_quality" value="${profile.min_quality}"></div>
+            <div class="form-group"><label for="${id}-quality">最低质量分</label><input id="${id}-quality" type="text" inputmode="numeric" data-min="0" data-max="100" class="setting-input" data-field="min_quality" value="${profile.min_quality}"></div>
             <div class="form-group"><label for="${id}-name-regex">名称正则（可选）</label><input id="${id}-name-regex" class="setting-input" data-field="name_regex" value="${escapeHTML(profile.name_regex)}"><div class="field-help">与下方规则同时生效；保留 YAML 中的 name_regex 筛选。</div></div>
           </div>
           <div class="profile-rule-grid">

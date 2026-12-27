@@ -285,7 +285,11 @@ func (m *Manager) RefreshSource(name string) error {
 	if !selected.EnabledValue() {
 		return fmt.Errorf("subscription source %q is disabled", name)
 	}
-	budget := m.waitBudgetFn(cfg, 1)
+	count := 1
+	if m.needsFullRefresh(cfg, map[string]struct{}{selected.Key(): {}}) {
+		count = len(cfg.Subscriptions)
+	}
+	budget := m.waitBudgetFn(cfg, count)
 	ctx, cancel := context.WithTimeout(waitCtx, budget)
 	defer cancel()
 	err := m.doRefreshContext(ctx, 0, map[string]struct{}{selected.Key(): {}})
@@ -781,6 +785,25 @@ func addDuration(left, right time.Duration) time.Duration {
 }
 
 // doRefresh performs one atomic fetch, file update, and runtime reload.
+// After a restart the aggregate cache has no attribution. Bootstrap every
+// enabled provider together until we can safely compose a partial refresh.
+func (m *Manager) needsFullRefresh(cfg *config.Config, selected map[string]struct{}) bool {
+	if len(selected) == 0 {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, source := range cfg.EffectiveSubscriptionSources() {
+		if !source.EnabledValue() {
+			continue
+		}
+		if _, due := selected[source.Key()]; !due && len(m.sourceCache[source.Key()]) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) doRefresh() (refreshErr error) {
 	return m.doRefreshContext(m.ctx, ^uint64(0), nil)
 }
@@ -842,12 +865,6 @@ func (m *Manager) doRefreshContext(refreshCtx context.Context, targetSequence ui
 		if err := m.validatePendingGeneration(refreshCtx, selectedPending); err != nil {
 			return err
 		}
-		if selectedPending == 0 {
-			live, _ := m.boxMgr.ConfigSnapshot()
-			if err := validateAutomaticSubscriptionChange(live, nil); err != nil {
-				return err
-			}
-		}
 		committed, err := m.commitClearedSubscriptions(refreshCtx, baseCfg, targetSequence, selectedPending, selectedExpectedRevision)
 		if err != nil {
 			return err
@@ -867,7 +884,7 @@ func (m *Manager) doRefreshContext(refreshCtx context.Context, targetSequence ui
 		m.logger.Infof("subscription config cleared; %d inline nodes remain", len(committed.Nodes))
 		return nil
 	}
-	if selectedPending != 0 {
+	if selectedPending != 0 || m.needsFullRefresh(baseCfg, selectedSourceKeys) {
 		selectedSourceKeys = nil
 	}
 	// A queued manual signal can outlive a synchronous clear operation. Treat
@@ -1229,7 +1246,9 @@ func (m *Manager) validatePendingGeneration(ctx context.Context, generation uint
 }
 
 func applySubscriptionSettings(target, desired *config.Config) {
-	target.Subscriptions = append([]string(nil), desired.Subscriptions...)
+	// The normalized source records own the persisted URLs and their options.
+	target.SubscriptionSources = desired.EffectiveSubscriptionSources()
+	target.Subscriptions = desired.EnabledSubscriptionURLs()
 	target.SubscriptionRefresh = desired.SubscriptionRefresh
 }
 

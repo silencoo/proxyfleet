@@ -183,11 +183,20 @@ Ordinary HTTP/SOCKS5 clients need no management API or SDK.
 See [Job configuration, API, and Python integration](docs/jobs.md) for optional
 target benchmarks, explicit session recovery, and concurrency/timeout handling.
 
+#### Subscription changes and strict pins
+
+A display rename preserves the node ID. When a provider changes the label
+so that a positive Profile filter fails, you can keep existing accounts on
+the same node with `pin_continuity: rename`. This is an opt-in setting
+for strict, manually selected pinned applications. The default still
+checks every Profile rule. See the [routing diagram and recovery guide](docs/jobs.md#subscription-updates-and-strict-bindings).
+
 #### Verified hostname rotation for strict pins
 
-Set `PROXYFLEET_VERIFY_PIN_ALIASES` to a single application name to opt in.
-This applies to permanent, manually selected, strict shared-ingress bindings
-in pool mode with one subscription. Leave the variable unset to disable it.
+Use `pin_continuity: verified` for a permanent strict pin with manual selection,
+shared or endpoint ingress, and a single enabled provider in pool or hybrid mode.
+The legacy `PROXYFLEET_VERIFY_PIN_ALIASES` variable still selects one shared
+application in pool mode when its continuity setting is omitted.
 
 On startup or an in-place subscription refresh, a disappearing AnyTLS node
 can be matched to a unique new node with the same display name, explicit SNI,
@@ -490,7 +499,7 @@ proxies:
 
 Share-link syntax follows [SIP002](https://shadowsocks.org/doc/sip002.html); the normalized outbound uses sing-box's built-in `obfs-local` transport. Pooled and pinned Jobs use these nodes through the same Profile/Endpoint setup as other SS nodes.
 
-For large pools, `management.probe_mode: adaptive` supports both `probe_max_per_hour` (default 600) and `probe_max_per_day` (default 5000). One batch can run immediately; further capacity refills gradually at the stricter hourly/daily rate. Idle credit is capped at one batch, and hourly/day boundaries do not grant another burst. Both fixed-window limits remain hard caps. `/api/probe/status` distinguishes capacity usable now (`available_now`) from the remaining hourly/daily totals. Due new nodes receive two scheduling shares, recovery checks one, and healthy rechecks one; unused shares go to the other groups. Large inventories can therefore take longer to validate fully instead of exhausting the budget early. Recent successful real traffic suppresses redundant checks only while the node remains healthy and no newer failure or runtime replacement invalidates that evidence. Explicit manual probes remain outside the automatic budget.
+For large pools, `management.probe_mode: adaptive` supports both `probe_max_per_hour` (default 600) and `probe_max_per_day` (default 5000). One batch can run immediately; further capacity refills gradually at the stricter hourly/daily rate. Idle credit is capped at one batch, and hourly/day boundaries do not grant another burst. Both fixed-window limits remain hard caps. When activation needs more probes to meet the configured minimum, it borrows only the shortfall from future pacing credit and counts those probes against both caps. `/api/probe/status` distinguishes capacity usable now (`available_now`) from the remaining hourly/daily totals. Due new nodes receive two scheduling shares, recovery checks one, and healthy rechecks one; unused shares go to the other groups. Large inventories can therefore take longer to validate fully instead of exhausting the budget early. Recent successful real traffic suppresses redundant checks only while the node remains healthy and no newer failure or runtime replacement invalidates that evidence. Explicit manual probes remain outside the automatic budget.
 
 HTTP probes use the configured URL path and query (or `/` for a bare `host:port`), validate bounded response headers, and require a 2xx/3xx response. They neither follow redirects nor download bodies. Target HTTP errors trigger temporary cooldown rather than a permanent proxy-protocol blacklist. Live health checks and subscription preflight use the same validation. New active probes do not increment real-traffic success/failure counters or update passive-traffic timestamps; timeline entries identify their `source` as `probe` or `traffic`, and probe latency is applied once. Existing persisted counters are retained, not retroactively reclassified.
 

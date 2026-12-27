@@ -209,6 +209,7 @@ type probeSweepRequest struct {
 	ctx        context.Context
 	timeout    time.Duration
 	limit      int
+	minimum    int
 	done       chan struct{}
 	err        error
 }
@@ -438,16 +439,22 @@ func (m *Manager) automaticProbePolicy(minimum int) (enabled bool, limit int, in
 
 // StartPeriodicHealthCheck preserves the legacy full-pool scheduler API.
 func (m *Manager) StartPeriodicHealthCheck(interval, timeout time.Duration) {
-	m.startPeriodicHealthCheck(true, 0, interval, timeout)
+	m.startPeriodicHealthCheck(true, 0, 0, interval, timeout)
 }
 
 // StartConfiguredPeriodicHealthCheck starts the all/sample/manual policy from Config.
 func (m *Manager) StartConfiguredPeriodicHealthCheck() {
-	enabled, limit, interval, timeout := m.automaticProbePolicy(0)
-	m.startPeriodicHealthCheck(enabled, limit, interval, timeout)
+	m.StartConfiguredHealthChecks(0)
 }
 
-func (m *Manager) startPeriodicHealthCheck(enabled bool, limit int, interval, timeout time.Duration) {
+// StartConfiguredHealthChecks applies the activation threshold to the first
+// pass only. Scheduled passes keep the normal adaptive pacing and batch size.
+func (m *Manager) StartConfiguredHealthChecks(minimum int) {
+	enabled, limit, interval, timeout := m.automaticProbePolicy(0)
+	m.startPeriodicHealthCheck(enabled, limit, minimum, interval, timeout)
+}
+
+func (m *Manager) startPeriodicHealthCheck(enabled bool, limit, minimum int, interval, timeout time.Duration) {
 	if !enabled {
 		if logger := m.loggerSnapshot(); logger != nil {
 			logger.Info("automatic health checks disabled; manual probes remain available")
@@ -461,16 +468,21 @@ func (m *Manager) startPeriodicHealthCheck(enabled bool, limit int, interval, ti
 	go func() {
 		// The initial pass uses the same process-wide coordinator as periodic,
 		// post-reload and WebUI-triggered sweeps.
-		_ = m.probeNodesContext(m.ctx, timeout, limit)
+		initialLimit := limit
+		if initialLimit > 0 {
+			initialLimit = max(initialLimit, minimum)
+		}
+		_ = m.probeNodesContext(m.ctx, timeout, initialLimit, minimum)
 
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-m.ctx.Done():
 				return
-			case <-ticker.C:
-				_ = m.probeNodesContext(m.ctx, timeout, limit)
+			case <-timer.C:
+				_ = m.probeNodesContext(m.ctx, timeout, limit, 0)
+				timer.Reset(interval)
 			}
 		}
 	}()
@@ -495,7 +507,7 @@ func (m *Manager) ProbeConfiguredNowContext(ctx context.Context, timeout time.Du
 	if timeout <= 0 {
 		timeout = configuredTimeout
 	}
-	return true, m.probeNodesContext(ctx, timeout, limit)
+	return true, m.probeNodesContext(ctx, timeout, limit, minimum)
 }
 
 // ProbeAllNow triggers a one-time health check on all nodes (e.g. after reload).
@@ -511,10 +523,10 @@ func (m *Manager) ProbeAllNowContext(ctx context.Context, timeout time.Duration)
 }
 
 func (m *Manager) probeAllNodesContext(ctx context.Context, timeout time.Duration) error {
-	return m.probeNodesContext(ctx, timeout, 0)
+	return m.probeNodesContext(ctx, timeout, 0, 0)
 }
 
-func (m *Manager) probeNodesContext(ctx context.Context, timeout time.Duration, limit int) error {
+func (m *Manager) probeNodesContext(ctx context.Context, timeout time.Duration, limit, minimum int) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -530,6 +542,7 @@ func (m *Manager) probeNodesContext(ctx context.Context, timeout time.Duration, 
 		ctx:     ctx,
 		timeout: timeout,
 		limit:   limit,
+		minimum: minimum,
 		done:    make(chan struct{}),
 	}
 	m.probeGate.Lock()
@@ -578,12 +591,13 @@ func (m *Manager) runProbeCoordinator() {
 
 		active := make([]*probeSweepRequest, 0, len(batch))
 		sweepTimeout := time.Duration(0)
-		sweepLimit := -1
+		sweepLimit, minimum := -1, 0
 		for _, request := range batch {
 			if request.ctx.Err() != nil {
 				continue
 			}
 			active = append(active, request)
+			minimum = max(minimum, request.minimum)
 			if request.timeout > sweepTimeout {
 				sweepTimeout = request.timeout
 			}
@@ -608,7 +622,7 @@ func (m *Manager) runProbeCoordinator() {
 				}))
 			}
 			stops = append(stops, context.AfterFunc(m.ctx, cancelSweep))
-			sweepErr = m.runProbeSweep(sweepCtx, sweepTimeout, sweepLimit)
+			sweepErr = m.runProbeSweep(sweepCtx, sweepTimeout, sweepLimit, minimum)
 			cancelSweep()
 			for _, stop := range stops {
 				stop()
@@ -663,7 +677,7 @@ func sweepTimeout(total, workers int, perProbe time.Duration) time.Duration {
 // runProbeSweep executes one bounded worker-pool pass. The outer sweep context
 // and the per-entry contexts both have deadlines, so even an outbound that
 // ignores cancellation cannot keep a worker or WaitGroup stuck indefinitely.
-func (m *Manager) runProbeSweep(operationCtx context.Context, timeout time.Duration, limit int) error {
+func (m *Manager) runProbeSweep(operationCtx context.Context, timeout time.Duration, limit, minimum int) error {
 	if operationCtx == nil {
 		operationCtx = context.Background()
 	}
@@ -681,7 +695,7 @@ func (m *Manager) runProbeSweep(operationCtx context.Context, timeout time.Durat
 	probeMode := strings.ToLower(strings.TrimSpace(m.cfg.ProbeMode))
 	m.mu.RUnlock()
 	if probeMode == "adaptive" && limit > 0 {
-		entries = m.selectAdaptiveEntries(entries, limit, time.Now())
+		entries = m.adaptiveEntriesForMinimum(entries, limit, minimum, time.Now())
 	} else if limit > 0 && limit < len(entries) {
 		type taggedEntry struct {
 			tag   string
@@ -1554,6 +1568,17 @@ func (h *EntryHandle) ClearCooldown() {
 		return
 	}
 	h.ref.clearCooldown()
+}
+
+// TransportHealth reads only the latest availability flags. Ranking a whole
+// application pool does not need to serialize health or sanitize error strings.
+func (h *EntryHandle) TransportHealth() (checked, available bool) {
+	if h == nil || h.ref == nil {
+		return false, false
+	}
+	h.ref.mu.RLock()
+	defer h.ref.mu.RUnlock()
+	return h.ref.initialCheckDone, h.ref.available
 }
 
 // ExportHealthState returns the restart-safe monitor fields.

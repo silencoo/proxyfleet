@@ -144,6 +144,12 @@ func (m *Manager) probeAllowanceLocked(cfg Config, rate float64) int {
 }
 
 func (m *Manager) reserveProbeBudget(requested int, now time.Time) int {
+	return m.reserveForMinimum(requested, 0, now)
+}
+
+// Activation may borrow only the missing threshold from future pacing credit.
+// Fixed hourly and daily caps remain hard limits, including during reloads.
+func (m *Manager) reserveForMinimum(requested, minimum int, now time.Time) int {
 	if requested <= 0 {
 		return 0
 	}
@@ -154,19 +160,33 @@ func (m *Manager) reserveProbeBudget(requested int, now time.Time) int {
 	defer m.probeBudgetMu.Unlock()
 	m.resetProbeBudgetLocked(now)
 	_, rate := m.refillProbeBudgetLocked(cfg, now)
-	allowed := min(requested, m.probeAllowanceLocked(cfg, rate))
+	allowance := m.probeAllowanceLocked(cfg, rate)
+	if minimum > allowance {
+		if cfg.ProbeMaxPerHour > 0 {
+			minimum = min(minimum, cfg.ProbeMaxPerHour-m.probeBudgetUsed)
+		}
+		if cfg.ProbeMaxPerDay > 0 {
+			minimum = min(minimum, cfg.ProbeMaxPerDay-m.probeBudgetDailyUsed)
+		}
+		allowance = max(allowance, minimum)
+	}
+	allowed := min(requested, allowance)
 	if allowed <= 0 {
 		return 0
 	}
 	m.probeBudgetUsed += allowed
 	m.probeBudgetDailyUsed += allowed
 	if rate > 0 {
-		m.probeBudgetTokens = max(0, m.probeBudgetTokens-float64(allowed))
+		m.probeBudgetTokens -= float64(allowed)
 	}
 	return allowed
 }
 
 func (m *Manager) selectAdaptiveEntries(entries []*entry, limit int, now time.Time) []*entry {
+	return m.adaptiveEntriesForMinimum(entries, limit, 0, now)
+}
+
+func (m *Manager) adaptiveEntriesForMinimum(entries []*entry, limit, minimum int, now time.Time) []*entry {
 	m.mu.RLock()
 	cfg := m.cfg
 	m.mu.RUnlock()
@@ -193,6 +213,9 @@ func (m *Manager) selectAdaptiveEntries(entries []*entry, limit int, now time.Ti
 		probeAvailable := candidate.probe != nil
 		initialCheckDone := candidate.initialCheckDone
 		available := candidate.available
+		if minimum > 0 && initialCheckDone && available && !candidate.blacklist && !candidate.coolingDown {
+			minimum--
+		}
 		lastProbeAt := candidate.lastProbeAt
 		lastPassiveSuccess := candidate.lastPassiveSuccess
 		lastFailure := candidate.lastFail
@@ -238,7 +261,7 @@ func (m *Manager) selectAdaptiveEntries(entries []*entry, limit int, now time.Ti
 		}
 		return candidates[i].last.Before(candidates[j].last)
 	})
-	allowed := m.reserveProbeBudget(min(len(candidates), limit), now)
+	allowed := m.reserveForMinimum(min(len(candidates), limit), minimum, now)
 	var groups [3][]*entry
 	for _, candidate := range candidates {
 		groups[candidate.priority] = append(groups[candidate.priority], candidate.entry)

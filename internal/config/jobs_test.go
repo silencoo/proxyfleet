@@ -263,3 +263,26 @@ func TestJobFailurePolicyDefaultsValidationAndRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestPinContinuityRequiresExplicitCompatibleMode(t *testing.T) {
+	for _, tt := range []struct {
+		continuity, mode, selection, failure, ttl string
+		want                                      bool
+	}{
+		{"rename", "pinned", "manual", "strict", "1h", true},
+		{"verified", "pinned", "manual", "strict", "0", true},
+		{"verified", "pinned", "manual", "strict", "2h", false},
+		{"rename", "pooled", "manual", "strict", "0", false},
+		{"rename", "pinned", "auto", "strict", "0", false},
+		{"rename", "pinned", "manual", "failover", "0", false},
+		{"unknown", "pinned", "manual", "strict", "0", false},
+	} {
+		c := jobTestConfig()
+		j := &c.Jobs[0]
+		c.Endpoints[0].Username, c.Endpoints[0].Password = "user", "password"
+		j.PinContinuity, j.Mode, j.Selection, j.FailurePolicy, j.SessionTTL = tt.continuity, tt.mode, tt.selection, tt.failure, tt.ttl
+		if err := c.NormalizeJobs(); (err == nil) != tt.want {
+			t.Errorf("%+v: %v", tt, err)
+		}
+	}
+}

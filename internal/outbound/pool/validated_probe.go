@@ -67,3 +67,27 @@ func ApplyValidatedProbes(outbound adapter.Outbound, results []ValidatedProbe) i
 	}
 	return applied
 }
+
+// A successful validation can clear automatic failures only. Never count
+// a protected member toward admission, even if its transport responds.
+func RoutableProbeCount(results []ValidatedProbe) int {
+	now := time.Now()
+	n := 0
+	for _, r := range results {
+		if r.Err == nil && !ProtectedFromRouting(r.Tag, now) {
+			n++
+		}
+	}
+	return n
+}
+
+func ProtectedFromRouting(tag string, now time.Time) bool {
+	if s, ok := lookupSharedState(tag); ok && !s.closed.Load() {
+		s.mu.Lock()
+		protected := (s.manualBlacklist && s.blacklistedUntil.After(now)) || s.cooldownUntil.After(now)
+		s.mu.Unlock()
+		return protected
+	}
+	record, ok := restoredMemberHealth(tag)
+	return ok && ((record.ManualBlacklist && record.BlacklistedUntil.After(now)) || record.CooldownUntil.After(now))
+}

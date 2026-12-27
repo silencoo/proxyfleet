@@ -69,6 +69,15 @@
       '订阅节点：{count} · 跳过：{skipped}': 'Subscription nodes: {count} · skipped: {skipped}',
       '正在同步…': 'Syncing…',
       '同步失败': 'Sync failed',
+      '订阅已停用': 'Subscriptions disabled',
+      '订阅状态不可用': 'Subscription status unavailable',
+      '无法读取订阅配置，已暂停编辑。请重新载入设置。': 'Subscription settings are unavailable. Reload settings to enable editing.',
+      '无法读取订阅源状态，仍可编辑和保存订阅配置。': 'Live source status is unavailable. You can still edit and save subscriptions.',
+      '核心配置已保存。订阅更改尚未保存。': 'Core settings saved. Subscription changes are still unsaved.',
+      '核心配置已保存。订阅设置不可用。': 'Core settings saved. Subscription settings are unavailable.',
+      '核心配置已保存。请重新载入设置核对订阅更改。': 'Core settings saved. Reload settings to verify the subscription changes.',
+      '核心配置已保存。订阅设置已变更，草稿已保留。请重新载入设置。': 'Core settings saved. Subscription settings changed elsewhere. Your draft is preserved. Reload settings.',
+      '已恢复停用字段上次保存的值，因为输入无效。': 'Invalid input in a disabled field was reset to its last saved value.',
       '已跳过 {count} 个节点': 'Skipped {count} nodes',
       '同步正常': 'Up to date',
       '延迟：{latency} ms': 'Latency: {latency} ms',
@@ -371,7 +380,7 @@
       '节点证书校验策略': 'Node certificate verification policy',
       '全局默认（节点可覆盖）': 'Global default (node can override)',
       '全局强制覆盖': 'Force global setting',
-      '全局默认：节点显式设置优先，否则使用全局开关。强制覆盖：所有节点使用全局开关。': 'Global default: explicit node settings take priority; otherwise use the global checkbox. Force global: all nodes use the global checkbox.',
+      '全局默认：节点显式设置优先，否则使用全局开关。强制覆盖：所有节点使用全局开关。': 'Global default uses the switch unless a node has its own setting. With Force global, all nodes use the global switch.',
       '服务器响应格式无效，请重试。': 'Invalid server response. Please retry.',
       '保存结果无法确认，草稿已保留。请重新载入设置核对。': 'Save could not be confirmed. Your draft is preserved. Reload settings to verify.',
       '会话已过期，请重新登录': 'Your session has expired. Sign in again.',
@@ -587,7 +596,7 @@
       '最近 {count} 条 · 写入队列累计丢弃 {dropped} 条': '{count} most recent · {dropped} dropped by the write queue'
     };
 
-    let currentLanguage = localStorage.getItem('uiLanguage') || (navigator.language && navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en');
+    let currentLanguage = uiPreferences.get('uiLanguage') || (navigator.language && navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en');
 
     function tr(source, values) {
       let result = currentLanguage === 'en' ? (TRANSLATIONS[source] || source) : source;
@@ -774,7 +783,7 @@
 
     function setLanguage(language) {
       currentLanguage = language === 'en' ? 'en' : 'zh-CN';
-      localStorage.setItem('uiLanguage', currentLanguage);
+      uiPreferences.set('uiLanguage', currentLanguage);
       document.documentElement.lang = currentLanguage;
       document.title = currentLanguage === 'en' ? 'ProxyFleet - Control Center' : 'ProxyFleet - 监控中心';
       translateTree(document.body);
@@ -782,7 +791,7 @@
       if (selector) selector.value = currentLanguage;
       document.dispatchEvent(new CustomEvent('proxyfleet:language'));
       syncAutoRefreshButton();
-      syncThemeSelector(localStorage.getItem('themeMode') || 'auto');
+      syncThemeSelector(uiPreferences.get('themeMode') || 'auto');
       updateDashboardStats({summary:nodeSummaryCache});
       renderNodes();
       if (document.getElementById('dashboardTab').classList.contains('active')) filterByRegion(currentRegionFilter);
@@ -928,7 +937,7 @@
       const badge = document.getElementById('roleBadge');
       if (badge) {
         setLocalizedText(badge, {admin:'管理员',operator:'操作员',viewer:'查看者'}[currentRole]);
-        badge.className = `badge ${currentRole === 'admin' ? 'badge-healthy' : (currentRole === 'operator' ? 'badge-warning' : 'badge-offline')}`;
+        badge.className = 'badge badge-info';
       }
       document.querySelectorAll('[data-min-role]').forEach(element => {
         const allowed = (ROLE_RANK[currentRole] || 0) >= (ROLE_RANK[element.dataset.minRole] || 99);
@@ -1037,8 +1046,18 @@
       return (Boolean(_savedCoreSnapshot) && _savedCoreSnapshot !== _buildCoreSnapshot()) ||
         (subscriptionSettingsLoaded && Boolean(_savedSubSnapshot) && _savedSubSnapshot !== _buildSubSnapshot());
     }
+    function setSettingsStatus(message, tone) {
+      const status = document.getElementById('settingsSaveStatus');
+      status.dataset.tone = tone;
+      setLocalizedText(status, message);
+    }
+    function setSubscriptionNotice(message, tone = '') {
+      const notice = document.getElementById('subscriptionLoadNotice');
+      notice.dataset.tone = tone;
+      setLocalizedText(notice, message);
+    }
     function updateSettingsDraftStatus() {
-      if (settingsLoaded && !settingsSaving) document.getElementById('settingsSaveStatus').textContent = settingsDirty() ? tr('未保存的更改') : '';
+      if (settingsLoaded && !settingsSaving) setSettingsStatus(settingsDirty() ? '未保存的更改' : '', 'warning');
     }
     async function reloadSettingsDraft() {
       if (settingsSaving) return;
@@ -1052,7 +1071,7 @@
       await loadSettingsPage();
     }
     window.addEventListener('beforeunload', event => { if (settingsDirty()) { event.preventDefault(); event.returnValue = ''; } });
-    ['input','change','jobs-draft-change','settings-structure-change'].forEach(type => document.getElementById('settingsTab').addEventListener(type, updateSettingsDraftStatus));
+    ['input','change','jobs-draft-change','settings-structure-change'].forEach(type => document.querySelector('#adminSettings form').addEventListener(type, updateSettingsDraftStatus));
 
     function toggleAutoRefresh() {
       isAutoRefresh = !isAutoRefresh;
@@ -1172,7 +1191,9 @@
       document.getElementById('healthyNodes').textContent = Number(summary.healthy_nodes) || 0;
       document.getElementById('activeConnections').textContent = Number(summary.active_connections) || 0;
       updateActiveNodeCount(summary);
-      document.getElementById('blacklistedNodes').textContent = unavailable;
+      const problemCount = document.getElementById('blacklistedNodes');
+      problemCount.textContent = unavailable;
+      problemCount.dataset.tone = unavailable ? 'error' : '';
 
       if(document.getElementById('dashboardTab').classList.contains('active')) {
         updateDashboardCharts();
@@ -1224,6 +1245,7 @@
       if (!chart) return;
       trafficChartInst = chart;
       setChartOption(chart, {
+        color: [getCssVar('--chart-primary'), getCssVar('--chart-secondary')],
         backgroundColor: 'transparent',
         textStyle: { fontFamily: CHART_FONT_FAMILY },
         tooltip: { trigger: 'axis', backgroundColor: getCssVar('--bg-panel'), borderColor: getCssVar('--border'), textStyle: { color: getCssVar('--text-main') },
@@ -1437,7 +1459,7 @@
 
     function jumpNodePage() {
       const input = document.getElementById('nodePageJump');
-      input.max = String(Math.max(1, Number(nodePaginationMeta.total_pages) || 1));
+      input.dataset.max = String(Math.max(1, Number(nodePaginationMeta.total_pages) || 1));
       input.required = true;
       if (!input.reportValidity()) return;
       nodeTableState.page = Number(input.value);
@@ -1467,7 +1489,8 @@
     function renderNodes() {
       const jump = document.getElementById('nodePageJump');
       jump.value = String(nodeTableState.page);
-      jump.max = String(Math.max(1, Number(nodePaginationMeta.total_pages) || 1));
+      jump.dataset.max = String(Math.max(1, Number(nodePaginationMeta.total_pages) || 1));
+      jump.setCustomValidity('');
       setLocalizedText(document.getElementById('emptyState'),currentRegionFilter !== 'all' || currentStatusFilter !== 'all' || currentActivityFilter !== 'all' || nodeTableState.search ? '没有符合当前筛选的节点。' : '暂无数据');
       const tbody = document.getElementById('nodesTableBody');
       const nodes = allNodesCache;
@@ -1590,19 +1613,38 @@
     }
 
     // Subscriptions
+    let subscriptionStatusGeneration = 0;
     async function fetchSubscriptionStatus() {
+      const generation = ++subscriptionStatusGeneration;
+      const btn = document.getElementById('refreshSubBtn');
+      const count = document.getElementById('subscriptionStatus');
+      const trend = document.getElementById('subscriptionTrend');
+      function clearStatus(message, tone) {
+        btn.style.display = 'none';
+        setLocalizedText(count, '');
+        trend.removeAttribute('title');
+        trend.dataset.tone = tone;
+        setLocalizedText(trend, message);
+      }
       try {
         const res = await fetch('/api/subscription/status');
         const d = await readAPIJSON(res, '请求失败');
-        const btn = document.getElementById('refreshSubBtn');
-        if(!d.enabled) { btn.style.display='none'; return; }
+        if (generation !== subscriptionStatusGeneration) return;
+        if (d.enabled === false) return clearStatus('订阅已停用', '');
+        if (d.enabled !== true || !Number.isInteger(d.node_count) || d.node_count < 0) {
+          return clearStatus('订阅状态不可用', 'warning');
+        }
         btn.style.display='inline-flex';
         const skipped = Math.max(0, Number(d.skipped_nodes) || 0);
-        setLocalizedText(document.getElementById('subscriptionStatus'), skipped ? '订阅节点：{count} · 跳过：{skipped}' : '订阅节点：{count}', {count:d.node_count,skipped});
-        const trend = document.getElementById('subscriptionTrend');
+        setLocalizedText(count, skipped ? '订阅节点：{count} · 跳过：{skipped}' : '订阅节点：{count}', {count:d.node_count,skipped});
+        trend.dataset.tone = d.is_refreshing ? 'info' : d.last_error ? 'error' : skipped ? 'warning' : 'success';
         setLocalizedText(trend, d.is_refreshing ? '正在同步…' : (d.last_error ? '同步失败' : (skipped ? '已跳过 {count} 个节点' : '同步正常')), {count:skipped});
         trend.title = skipped && Array.isArray(d.node_failures) ? d.node_failures.map(item => `${item.name || item.tag}: ${item.error}`).join('\n') : '';
-      } catch(e){ console.error('Failed to load subscription status:', e); }
+      } catch(e) {
+        if (generation !== subscriptionStatusGeneration) return;
+        clearStatus('订阅状态不可用', 'warning');
+        console.error('Failed to load subscription status:', e);
+      }
     }
 
     async function refreshSubscription() {
@@ -1667,7 +1709,7 @@
           <td><strong>${escapeHtml(normalizeNodeName(n.name))}</strong></td>
           <td class="tt-mono"><div class="uri-cell"><span class="uri-value">${escapeHtml(uriText)}</span><button type="button" class="btn btn-sm icon-only" onclick="toggleConfigNodeURI(${inlineStringArg(n.id)})" aria-label="${escapeHtml(revealLabel)}" title="${escapeHtml(revealLabel)}" aria-pressed="${revealed}">${iconMarkup(revealed ? 'eye-off' : 'eye')}</button><button type="button" class="btn btn-sm icon-only" onclick="copyConfigNodeURI(${inlineStringArg(n.id)}, this)" aria-label="${escapeHtml(copyLabel)}" title="${escapeHtml(copyLabel)}">${iconMarkup('copy')}</button></div></td>
           <td class="tt-mono">${n.port || '-'}</td>
-          <td><span class="badge ${n.source==='subscription'?'badge-warning':'badge-healthy'}">${n.source||'manual'}</span></td>
+                <td><span class="badge ${n.source==='subscription'?'badge-info':'badge-offline'}">${n.source||'manual'}</span></td>
           <td>
             <button type="button" class="btn btn-sm" onclick="showEditNodeModal(${inlineStringArg(n.id)})">${iconMarkup('edit')}<span>${tr('编辑')}</span></button>
             <button type="button" class="btn btn-sm btn-danger" onclick="deleteNode(${inlineStringArg(n.id)}, ${inlineStringArg(n.name)})">${iconMarkup('trash')}<span>${tr('删除')}</span></button>
@@ -1779,7 +1821,7 @@
       }
     }
 
-    function showAddNodeModal() { isEditMode=false; setLocalizedText(document.getElementById('nodeModalTitle'),'添加节点'); document.getElementById('nodeName').value=''; document.getElementById('nodeUri').value=''; document.getElementById('nodePort').value=''; document.getElementById('nodeModalOverlay').classList.add('show');}
+    function showAddNodeModal() { isEditMode=false; setLocalizedText(document.getElementById('nodeModalTitle'),'添加节点'); document.getElementById('nodeDisplayName').value=''; document.getElementById('nodeUri').value=''; document.getElementById('nodePort').value=''; document.getElementById('nodePort').setCustomValidity(''); document.getElementById('nodeModalOverlay').classList.add('show');}
     async function showEditNodeModal(id) {
       try {
         const response = await fetch('/api/nodes/config/' + encodeURIComponent(id));
@@ -1787,7 +1829,8 @@
         if (!payload.node) throw new Error(tr('加载节点失败'));
         const n = payload.node;
         isEditMode=true; setLocalizedText(document.getElementById('nodeModalTitle'),'编辑节点');
-        document.getElementById('nodeName').value=n.name; document.getElementById('nodeUri').value=n.uri; document.getElementById('nodePort').value=n.port||''; document.getElementById('nodeEditName').value=n.id;
+        document.getElementById('nodePort').setCustomValidity('');
+        document.getElementById('nodeDisplayName').value=n.name; document.getElementById('nodeUri').value=n.uri; document.getElementById('nodePort').value=n.port||''; document.getElementById('nodeEditName').value=n.id;
         document.getElementById('nodeModalOverlay').classList.add('show');
       } catch (error) {
         showToast(error.message || tr('加载节点失败'), 'error');
@@ -1795,7 +1838,7 @@
     }
     async function handleNodeSubmit(e) {
       e.preventDefault();
-      const p = { name: document.getElementById('nodeName').value, uri: document.getElementById('nodeUri').value, port: parseInt(document.getElementById('nodePort').value)||0 };
+      const p = { name: document.getElementById('nodeDisplayName').value, uri: document.getElementById('nodeUri').value, port: parseInt(document.getElementById('nodePort').value)||0 };
       try {
         const editName = document.getElementById('nodeEditName').value;
         const url = isEditMode ? '/api/nodes/config/'+encodeURIComponent(editName) : '/api/nodes/config';
@@ -1953,7 +1996,7 @@
           startAngle: 180, endAngle: 0,
           center: ['50%', '75%'], radius: '90%',
           min: 0, max: 100, splitNumber: 10,
-          axisLine: { lineStyle: { width: 12, color: [ [0.7, getCssVar('--error')], [0.9, getCssVar('--chart-secondary')], [1, getCssVar('--chart-primary')] ] } },
+          axisLine: { lineStyle: { width: 12, color: [ [0.7, getCssVar('--error')], [0.9, getCssVar('--warning')], [1, getCssVar('--success')] ] } },
           pointer: { icon: 'path://M12.8,0.7l12,40.1H0.7L12.8,0.7z', length: '12%', width: 10, offsetCenter: [0, '-60%'], itemStyle: { color: 'auto' } },
           axisTick: { length: 12, lineStyle: { color: 'auto', width: 2 } },
           splitLine: { length: 20, lineStyle: { color: 'auto', width: 3 } },
@@ -1980,10 +2023,7 @@
         series: [{
           name: tr('调用失败'), type: 'bar', data: failY,
           itemStyle: {
-            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: getCssVar('--chart-primary') },
-              { offset: 1, color: getCssVar('--chart-secondary') }
-            ]),
+            color: getCssVar('--error'),
             borderRadius: [4, 4, 0, 0]
           }
         }]
@@ -2038,11 +2078,14 @@
 
     async function loadSettingsPage() {
       const generation = ++settingsLoadGeneration;
+      const form = document.querySelector('#adminSettings form');
+      form.inert = true;
       settingsLoaded = false;
-      document.querySelector('#settingsTab form').inert = true;
+      _savedCoreSnapshot = '';
       subscriptionSettingsLoaded = false;
       _savedSubSnapshot = '';
       subscriptionETag = '';
+      setSubscriptionNotice('');
       loadBuildInfo();
       try {
         const r = await fetch('/api/settings');
@@ -2159,25 +2202,47 @@
           document.getElementById('settingSubMinAvailableRatio').value = Number(sd.min_available_ratio) || 0;
           document.getElementById('settingSubQuarantine').checked = sd.quarantine_new_nodes !== false;
           document.getElementById('settingSubNodeFailurePolicy').value = sd.node_failure_policy === 'strict' ? 'strict' : 'skip';
-          const sourceStatusResponse = await fetch('/api/subscription/status');
-          const sourceStatus = await readAPIJSON(sourceStatusResponse, '订阅源状态加载失败');
-          if (generation !== settingsLoadGeneration) return;
           const sources = Array.isArray(sd.sources) ? sd.sources : (sd.subscriptions || []).map((url, index) => ({name: `source-${index + 1}`, url, enabled: true, refresh_interval: ''}));
-          window.proxyFleetSubscriptions?.load(sources, sourceStatus.sources || []);
-          _savedSubSnapshot = JSON.stringify({sources: window.proxyFleetSubscriptions?.serialize() || sources, enabled: sd.enabled || false, interval: sel.value, fetch_concurrency: fetchConcurrency, allow_private_networks: sd.allow_private_networks === true, max_removed_ratio: Number(sd.max_removed_ratio) || 0.5, min_available_ratio: Number(sd.min_available_ratio) || 0, quarantine_new_nodes: sd.quarantine_new_nodes !== false, node_failure_policy: sd.node_failure_policy === 'strict' ? 'strict' : 'skip'});
+          // Configuration owns the draft. Live source statistics are optional.
+          let statuses = [];
+          try {
+            const sourceStatus = await readAPIJSON(await fetch('/api/subscription/status'), '订阅源状态加载失败');
+            statuses = sourceStatus.sources || [];
+          } catch {
+            if (generation !== settingsLoadGeneration) return;
+            setSubscriptionNotice('无法读取订阅源状态，仍可编辑和保存订阅配置。', 'warning');
+          }
+          if (generation !== settingsLoadGeneration) return;
+          window.proxyFleetSubscriptions?.load(sources, statuses);
+          _savedSubSnapshot = _buildSubSnapshot();
           subscriptionSettingsLoaded = true;
         } catch(e){
           if (generation !== settingsLoadGeneration) return;
           console.error('Failed to load subscription settings:', e);
+          setSubscriptionNotice('无法读取订阅配置，已暂停编辑。请重新载入设置。', 'error');
           showToast(tr('订阅设置加载失败，请刷新页面后重试'), 'error');
         }
         // Take core snapshot after all fields are populated
         if (generation !== settingsLoadGeneration) return;
         _savedCoreSnapshot = _buildCoreSnapshot();
         settingsLoaded = true;
-        document.getElementById('settingsSaveStatus').textContent = '';
-      } catch(e){ if (generation !== settingsLoadGeneration) return; console.error('Failed to load settings:', e); showToast(e.message || tr('加载数据失败'), 'error'); setLocalizedText(document.getElementById('settingsSaveStatus'),'设置加载失败，请重试。'); }
-      finally { if (generation === settingsLoadGeneration) document.querySelector('#settingsTab form').inert = false; }
+        document.querySelectorAll('#settingsTab input[data-min]').forEach(field=>field.setCustomValidity(''));
+        if (subscriptionSettingsLoaded) setSettingsStatus('', '');
+        else setSettingsStatus('无法读取订阅配置，已暂停编辑。请重新载入设置。', 'warning');
+      } catch(e){ if (generation !== settingsLoadGeneration) return; console.error('Failed to load settings:', e); showToast(e.message || tr('加载数据失败'), 'error'); setSettingsStatus('设置加载失败，请重试。', 'error'); }
+      finally {
+        if (generation === settingsLoadGeneration) {
+          document.getElementById('coreSettingsFields').disabled = !settingsLoaded;
+          document.getElementById('subscriptionSettingsFields').disabled = !settingsLoaded || !subscriptionSettingsLoaded;
+          // Leave Reload available and preserve a pre-existing read-only Save button.
+          const save = form.querySelector('button[type="submit"]');
+          if (!save.disabled || save.hasAttribute('data-load-blocked')) {
+            save.disabled = !settingsLoaded;
+            save.toggleAttribute('data-load-blocked', !settingsLoaded);
+          }
+          form.inert = false;
+        }
+      }
     }
     function _buildCoreSnapshot() {
       return JSON.stringify({
@@ -2333,9 +2398,24 @@
       return intervalValid && timeoutValid;
     }
 
+    function setNumericFieldActive(id, active, snapshotKey) {
+      const field = document.getElementById(id);
+      // Disabled controls skip browser validation, but the API still receives
+      // their values. Never submit a hidden, invalid number or parse its prefix.
+      if (!active && settingsLoaded && _savedCoreSnapshot && field.willValidate && !field.validity.valid) {
+        field.value = JSON.parse(_savedCoreSnapshot)[snapshotKey];
+        field.setCustomValidity('');
+        showToast(tr('已恢复停用字段上次保存的值，因为输入无效。'), 'warning');
+      }
+      field.disabled = !active;
+    }
+
     function toggleLogFileSettings() {
-      const output = document.getElementById('settingLogOutput').value;
-      document.getElementById('logFileSettings').style.display = output === 'file' ? 'grid' : 'none';
+      const active = document.getElementById('settingLogOutput').value === 'file';
+      setNumericFieldActive('settingLogMaxSize', active, 'log_max_size');
+      setNumericFieldActive('settingLogMaxBackups', active, 'log_max_backups');
+      setNumericFieldActive('settingLogMaxAge', active, 'log_max_age');
+      document.getElementById('logFileSettings').style.display = active ? 'grid' : 'none';
     }
 
     function toggleProbePolicySettings() {
@@ -2343,7 +2423,9 @@
       const automatic = mode !== 'manual';
       document.getElementById('settingProbeInterval').disabled = !automatic;
       document.getElementById('settingProbeTimeout').disabled = !automatic;
-      document.getElementById('settingProbeBatchSize').disabled = mode !== 'sample' && mode !== 'adaptive';
+      setNumericFieldActive('settingProbeBatchSize', mode === 'sample' || mode === 'adaptive', 'probe_batch_size');
+      setNumericFieldActive('settingProbeMaxPerHour', mode === 'adaptive', 'probe_max_per_hour');
+      setNumericFieldActive('settingProbeMaxPerDay', mode === 'adaptive', 'probe_max_per_day');
       document.querySelectorAll('.adaptive-probe-setting').forEach(element => { element.style.display = mode === 'adaptive' ? '' : 'none'; });
       if (!automatic) {
         clearDurationError('settingProbeInterval', 'settingProbeIntervalError');
@@ -2355,10 +2437,10 @@
       const retryEnabled = document.getElementById('settingPoolRetry').checked;
       const stickyEnabled = document.getElementById('settingPoolSticky').checked;
       const latencyEnabled = ['latency', 'quality'].includes(document.getElementById('settingPoolMode').value);
-      document.getElementById('settingPoolRetryAttempts').disabled = !retryEnabled;
+      setNumericFieldActive('settingPoolRetryAttempts', retryEnabled, 'pool_retry_attempts');
       document.getElementById('settingStickyTTL').disabled = !stickyEnabled;
-      document.getElementById('settingStickyMax').disabled = !stickyEnabled;
-      document.getElementById('settingLatencySamples').disabled = !latencyEnabled;
+      setNumericFieldActive('settingStickyMax', stickyEnabled, 'sticky_max');
+      setNumericFieldActive('settingLatencySamples', latencyEnabled, 'latency_samples');
       document.getElementById('settingLatencyTolerance').disabled = !latencyEnabled;
     }
 
@@ -2369,7 +2451,7 @@
       if (window.proxyFleetProfiles && !window.proxyFleetProfiles.validate()) return;
       if (window.proxyFleetEndpoints && !window.proxyFleetEndpoints.validate()) return;
       if (window.proxyFleetJobs && !window.proxyFleetJobs.validate()) return;
-      if (window.proxyFleetSubscriptions && !window.proxyFleetSubscriptions.validate()) return;
+      if (subscriptionSettingsLoaded && window.proxyFleetSubscriptions && !window.proxyFleetSubscriptions.validate()) return;
       const saveBtn = e.target.querySelector('button[type="submit"]');
       const saveLabel = document.getElementById('settingsSaveLabel');
       const originalText = saveLabel.textContent;
@@ -2385,7 +2467,7 @@
       const subMinAvailableRatio = Number(document.getElementById('settingSubMinAvailableRatio').value) || 0;
       const subQuarantine = document.getElementById('settingSubQuarantine').checked;
       const subNodeFailurePolicy = document.getElementById('settingSubNodeFailurePolicy').value;
-      if (subMaxRemovedRatio <= 0 || subMaxRemovedRatio > 1 || subMinAvailableRatio < 0 || subMinAvailableRatio > 1) {
+      if (subscriptionSettingsLoaded && (subMaxRemovedRatio <= 0 || subMaxRemovedRatio > 1 || subMinAvailableRatio < 0 || subMinAvailableRatio > 1)) {
         showToast(tr('订阅比例必须在 0 到 1 之间'), 'error');
         return;
       }
@@ -2489,8 +2571,8 @@
           log: {
             output: document.getElementById('settingLogOutput').value,
             max_size: parseInt(document.getElementById('settingLogMaxSize').value) || 50,
-            max_backups: parseInt(document.getElementById('settingLogMaxBackups').value) || 3,
-            max_age: parseInt(document.getElementById('settingLogMaxAge').value) || 7,
+            max_backups: Number(document.getElementById('settingLogMaxBackups').value),
+            max_age: Number(document.getElementById('settingLogMaxAge').value),
             compress: document.getElementById('settingLogCompress').checked,
             rotate_interval: document.getElementById('settingLogRotateInterval').value.trim() || '0',
           },
@@ -2517,10 +2599,10 @@
           const result = r.ok ? await readAPIJSON(r, '保存失败') : await r.json().catch(() => ({}));
           if(!r.ok) {
             if (r.status === 412 || r.status === 428) {
-              setLocalizedText(document.getElementById('settingsSaveStatus'),'设置已变更，草稿已保留。请重新载入最新配置后再编辑。');
+              setSettingsStatus('设置已变更，草稿已保留。请重新载入最新配置后再编辑。', 'warning');
             } else {
               showToast(localizedAPIMessage(result?.error, '保存失败'), 'error');
-              document.getElementById('settingsSaveStatus').textContent = localizedAPIMessage(result?.error, '配置保存失败，草稿已保留。');
+              setSettingsStatus(localizedAPIMessage(result?.error, '配置保存失败，草稿已保留。'), 'error');
             }
             saveBtn.disabled = false; saveLabel.textContent = originalText; saveBtn.style.opacity = '1'; return;
           }
@@ -2532,14 +2614,17 @@
           subscriptionETag = committedETag || subscriptionETag;
           coreRestartRequired = !!result.need_restart;
           coreAuthChanged = !!result.auth_changed;
-        } catch(e){ showToast(e.message || tr('保存失败'), 'error'); setLocalizedText(document.getElementById('settingsSaveStatus'),coreResponseOK ? '保存结果无法确认，草稿已保留。请重新载入设置核对。' : '配置保存失败，草稿已保留。'); saveBtn.disabled = false; saveLabel.textContent = originalText; saveBtn.style.opacity = '1'; return; }
+        } catch(e){ showToast(e.message || tr('保存失败'), 'error'); setSettingsStatus(coreResponseOK ? '保存结果无法确认，草稿已保留。请重新载入设置核对。' : '配置保存失败，草稿已保留。', 'error'); saveBtn.disabled = false; saveLabel.textContent = originalText; saveBtn.style.opacity = '1'; return; }
         _savedCoreSnapshot = currentCoreSnapshot;
         window.proxyFleetJobs?.markSaved();
-        setLocalizedText(document.getElementById('settingsSaveStatus'),'配置已保存');
+        if (subChanged) setSettingsStatus('核心配置已保存。订阅更改尚未保存。', 'warning');
+        else if (!subscriptionSettingsLoaded) setSettingsStatus('核心配置已保存。订阅设置不可用。', 'warning');
+        else setSettingsStatus('配置已保存', 'success');
       }
 
       // Save subscription config through a fetched, one-time preview plan.
       if (subChanged) {
+        const conflictMessage = coreChanged ? '核心配置已保存。订阅设置已变更，草稿已保留。请重新载入设置。' : '设置已变更，草稿已保留。请重新载入最新配置后再编辑。';
         saveBtn.disabled = true; setLocalizedText(saveLabel,'保存中...'); saveBtn.style.opacity = '0.6';
         const subPayload = {
           sources: subSources, enabled: subEnabled, interval: subInterval,
@@ -2552,7 +2637,7 @@
           const previewResponse = await fetch('/api/subscription/preview', {method:'POST', headers:{'Content-Type':'application/json', 'If-Match': subscriptionETag}, body:JSON.stringify(subPayload)});
           if (previewResponse.status === 412 || previewResponse.status === 428) {
             hideFullscreenLoading();
-            setLocalizedText(document.getElementById('settingsSaveStatus'),'设置已变更，草稿已保留。请重新载入最新配置后再编辑。');
+            setSettingsStatus(conflictMessage, 'warning');
             saveBtn.disabled = false; saveLabel.textContent = originalText; saveBtn.style.opacity = '1'; return;
           }
           const preview = await readAPIJSON(previewResponse, '订阅预览失败');
@@ -2569,6 +2654,7 @@
           });
           const confirmed = await requestConfirmation(preview.risky ? tr('高风险订阅变更') : tr('确认订阅变更'), previewMessage, preview.risky ? tr('确认高风险变更') : tr('应用候选池'));
           if (!confirmed) {
+            if (!coreChanged) setSettingsStatus('未保存的更改', 'warning');
             saveBtn.disabled = false; saveLabel.textContent = originalText; saveBtn.style.opacity = '1'; return;
           }
           showFullscreenLoading(tr('更新订阅中...'), tr('正在预检候选池并原子切换节点'));
@@ -2576,7 +2662,7 @@
           const sr = await fetch('/api/subscription/config', {method:'PUT', headers:{'Content-Type':'application/json', 'If-Match': subscriptionETag}, body:JSON.stringify(applyPayload)});
           hideFullscreenLoading();
           if (sr.status === 412 || sr.status === 428) {
-            setLocalizedText(document.getElementById('settingsSaveStatus'),'设置已变更，草稿已保留。请重新载入最新配置后再编辑。');
+            setSettingsStatus(conflictMessage, 'warning');
             saveBtn.disabled = false; saveLabel.textContent = originalText; saveBtn.style.opacity = '1'; return;
           }
           const sd = await readAPIJSON(sr, '订阅配置保存失败');
@@ -2586,16 +2672,23 @@
           // failed save or cause the next Job edit to use a stale revision.
           window.proxyFleetSubscriptions?.load(sd.sources || subSources, []);
           _savedSubSnapshot = JSON.stringify({sources: window.proxyFleetSubscriptions?.serialize() || subSources, enabled: subEnabled, interval: subInterval, fetch_concurrency: subFetchConcurrency, allow_private_networks: subAllowPrivate, max_removed_ratio: subMaxRemovedRatio, min_available_ratio: subMinAvailableRatio, quarantine_new_nodes: subQuarantine, node_failure_policy: subNodeFailurePolicy});
-          setLocalizedText(document.getElementById('settingsSaveStatus'),'配置已保存');
+          setSettingsStatus('配置已保存', 'success');
           try {
             const statusResponse = await fetch('/api/subscription/status');
             const statusData = await readAPIJSON(statusResponse, '订阅源状态加载失败');
             window.proxyFleetSubscriptions?.setStatuses(statusData.sources || []);
+            setSubscriptionNotice('');
           } catch (error) {
-            setLocalizedText(document.getElementById('settingsSaveStatus'),'订阅已保存，但状态读取失败，请重新载入状态。');
+            setSubscriptionNotice('无法读取订阅源状态，仍可编辑和保存订阅配置。', 'warning');
+            setSettingsStatus('订阅已保存，但状态读取失败，请重新载入状态。', 'warning');
           }
           showToast(sd.node_count !== undefined ? tr('已保存，获取 {count} 个节点', {count: sd.node_count}) : tr('设置已保存'));
-        } catch(e){ hideFullscreenLoading(); showToast(e.message || tr('订阅配置保存失败'), 'error'); setLocalizedText(document.getElementById('settingsSaveStatus'),'配置保存失败，草稿已保留。'); saveBtn.disabled = false; saveLabel.textContent = originalText; saveBtn.style.opacity = '1'; return; }
+        } catch(e) {
+          hideFullscreenLoading();
+          showToast(e.message || tr('订阅配置保存失败'), 'error');
+          setSettingsStatus(coreChanged ? '核心配置已保存。请重新载入设置核对订阅更改。' : '配置保存失败，草稿已保留。', 'error');
+          return;
+        }
       } else if (coreChanged && !coreRestartRequired) {
         showToast(tr('已保存并重载成功'));
       }
@@ -2746,7 +2839,10 @@
         document.getElementById('opsPassiveSkipped').textContent = Number(budget.passive_skipped) || 0;
         operationsHistoryCache = Array.isArray(historyData.history) ? historyData.history : [];
         const alerts = Array.isArray(alertsData.alerts) ? alertsData.alerts : [];
-        document.getElementById('opsActiveAlerts').textContent = alerts.filter(alert => alert.active).length;
+      const activeAlerts = alerts.filter(alert => alert.active).length;
+      const alertCount = document.getElementById('opsActiveAlerts');
+      alertCount.textContent = activeAlerts;
+      alertCount.dataset.tone = activeAlerts ? 'error' : '';
         document.getElementById('operationsAlertsBody').innerHTML = alerts.length ? alerts.map(alert => `<tr>
           <td><span class="badge ${alert.active ? 'badge-error' : 'badge-healthy'}">${alert.active ? tr('活动') : tr('已恢复')}</span></td>
           <td>${escapeHtml(alert.severity || '-')}</td><td>${escapeHtml(alert.message || '-')}</td><td>${formatDateTime(alert.updated_at)}</td>
@@ -2779,6 +2875,7 @@
       if (!operationsHistoryChartInst) return;
       const times = operationsHistoryCache.map(point => new Date(point.timestamp).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}));
       setChartOption(operationsHistoryChartInst, {
+        color: [getCssVar('--success'), getCssVar('--error'), getCssVar('--chart-primary')],
         backgroundColor: 'transparent', textStyle: { fontFamily: CHART_FONT_FAMILY },
         tooltip: { trigger: 'axis', backgroundColor: getCssVar('--bg-panel'), borderColor: getCssVar('--border'), textStyle: { color: getCssVar('--text-main') } },
         legend: { top: 4, textStyle: { color: getCssVar('--text-muted') } },
@@ -2791,7 +2888,7 @@
         series: [
           { name: tr('健康节点'), type: 'line', smooth: true, showSymbol: false, data: operationsHistoryCache.map(point => point.healthy_nodes), lineStyle: { color: getCssVar('--success') } },
           { name: tr('异常节点'), type: 'line', smooth: true, showSymbol: false, data: operationsHistoryCache.map(point => point.unavailable_nodes), lineStyle: { color: getCssVar('--error') } },
-          { name: 'P95', type: 'line', yAxisIndex: 1, smooth: true, showSymbol: false, data: operationsHistoryCache.map(point => point.p95_latency_ms), lineStyle: { color: getCssVar('--chart-secondary'), type: 'dashed' } }
+          { name: 'P95', type: 'line', yAxisIndex: 1, smooth: true, showSymbol: false, data: operationsHistoryCache.map(point => point.p95_latency_ms), lineStyle: { color: getCssVar('--chart-primary'), type: 'dashed' } }
         ]
       }, 'operationsHistoryChart');
     }
@@ -2834,15 +2931,15 @@
 
     function setThemeMode(mode) {
       if (!['auto','light','dark'].includes(mode)) return;
-      localStorage.setItem('themeMode', mode);
-      localStorage.removeItem('theme');
+      uiPreferences.set('themeMode', mode);
+      uiPreferences.set('theme', null);
       applyTheme(mode === 'auto' ? getOsTheme() : mode, true);
       syncThemeSelector(mode);
     }
 
     // Listen for OS theme changes — only affects UI when in auto mode
     osMediaQuery.addEventListener('change', () => {
-      const mode = localStorage.getItem('themeMode') || 'auto';
+      const mode = uiPreferences.get('themeMode') || 'auto';
       if (mode === 'auto') {
         applyTheme(getOsTheme(), true);
       }
@@ -2851,13 +2948,13 @@
     // Init Theme on page load
     (function initTheme() {
       // Migrate from legacy 'theme' key
-      const legacyTheme = localStorage.getItem('theme');
-      let mode = localStorage.getItem('themeMode');
+      const legacyTheme = uiPreferences.get('theme');
+      let mode = uiPreferences.get('themeMode');
       if (!mode) {
         if (legacyTheme) {
           mode = legacyTheme; // 'dark' or 'light'
-          localStorage.setItem('themeMode', mode);
-          localStorage.removeItem('theme');
+          uiPreferences.set('themeMode', mode);
+          uiPreferences.set('theme', null);
         } else {
           mode = 'auto';
         }

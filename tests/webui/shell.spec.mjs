@@ -21,6 +21,15 @@ async function boot(page, {width=1440, locale='en', theme='light', role='admin',
   return {errors,calls};
 }
 
+test('node editor keeps native form.nodeName available to browser scripts',async({page})=>{
+  const {errors}=await boot(page);
+  const form=page.locator('#nodeModalOverlay form');
+  expect(await form.evaluate(el=>el.nodeName.toLowerCase())).toBe('form');
+  await page.evaluate(()=>window.showAddNodeModal());
+  await expect(form.locator('#nodeDisplayName')).toHaveValue('');
+  expect(errors).toEqual([]);
+});
+
 test('desktop rail persists, reclaims width and preserves scoped controls',async({page},testInfo)=>{
   const {errors}=await boot(page);
   await expect(page.locator('.header')).toHaveCount(0);

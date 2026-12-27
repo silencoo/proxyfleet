@@ -128,7 +128,10 @@ func (p *poolOutbound) jobStatus(j config.JobConfig) jobs.Status {
 		for _, candidate := range status.Selected {
 			// Quality thresholds and measurement expiry can change eligibility
 			// without changing the transport index or publishing a new score.
-			if !p.memberEligibleForProfile(p.memberByTag[candidate.Node], "tcp", profile) || candidate.Measurement == nil || time.Since(candidate.CheckedAt) > jobMeasurementMaxAge(j, status.Candidates) {
+			member := p.memberByTag[candidate.Node]
+			if !p.memberEligibleForProfile(member, "tcp", profile) ||
+				(j.Mode == "pinned" && len(status.Selected) == j.Size && transportTier(member) != transportHealthy) ||
+				candidate.Measurement == nil || time.Since(candidate.CheckedAt) > jobMeasurementMaxAge(j, status.Candidates) {
 				valid = false
 				break
 			}
@@ -154,10 +157,24 @@ func (p *poolOutbound) jobStatus(j config.JobConfig) jobs.Status {
 	}
 	maxAge := jobMeasurementMaxAge(j, s.Candidates)
 	ranked := jobs.Rank(values, allowed, maxAge, time.Now())
-	if len(ranked) > j.Size {
-		ranked = ranked[:j.Size]
+	if j.Mode == "pinned" && len(ranked) > j.Size {
+		// Preserve benchmark order within each tier. A failed member can be
+		// retried by the pool, but must never crowd out a healthy spare before
+		// the top-N cutoff. Admission separately rejects all failed members.
+		var tiers [3][]jobs.Measurement
+		for _, m := range ranked {
+			tier := transportTier(p.memberByTag[m.Node])
+			tiers[tier] = append(tiers[tier], m)
+		}
+		ranked = ranked[:0]
+		for _, tier := range tiers {
+			ranked = append(ranked, tier...)
+		}
 	}
 	for _, measurement := range ranked {
+		if len(s.Selected) == j.Size {
+			break
+		}
 		s.Selected = append(s.Selected, jobs.SelectedNode{Node: measurement.Node, Name: p.options.Metadata[measurement.Node].Name, Measurement: &measurement})
 	}
 	if p.jobRanks == nil {
@@ -207,41 +224,97 @@ func (p *poolOutbound) ListJobSessions() []jobs.SessionInfo {
 		views[j.Name] = v
 	}
 	for _, lease := range p.jobStore.Leases() {
-		state := "removed"
+		state, reason := "removed", ""
 		if v, ok := views[lease.Job]; ok {
-			state = p.jobLeaseState(v.job, lease, v.values[lease.Node], v.candidates)
+			state, reason = p.bindingState(v.job, lease, v.values[lease.Node], v.candidates)
 		}
-		info := jobs.SessionInfo{Job: lease.Job, Session: lease.Session, Node: lease.Node, NodeName: p.options.Metadata[lease.Node].Name, State: state, ExpiresAt: lease.ExpiresAt, Permanent: lease.Permanent, Revision: lease.Version(), FailoverCount: lease.FailoverCount, LastFailover: lease.LastFailover}
+		info := jobs.SessionInfo{BindingReason: reason, Job: lease.Job, Session: lease.Session, Node: lease.Node, NodeName: p.options.Metadata[lease.Node].Name, State: state, ExpiresAt: lease.ExpiresAt, Permanent: lease.Permanent, Revision: lease.Version(), FailoverCount: lease.FailoverCount, LastFailover: lease.LastFailover}
 		p.jobStore.DescribeActivity(&info, views[lease.Job].job)
 		result = append(result, info)
 	}
 	return result
 }
 
-func (p *poolOutbound) jobLeaseState(j config.JobConfig, lease jobs.Lease, sample jobs.Measurement, candidates int) string {
+const (
+	transportHealthy = iota
+	transportUnknown
+	transportFailed
+)
+
+func transportTier(member *memberState) int {
+	if member == nil {
+		return transportUnknown
+	}
+	checked, available := member.entry.TransportHealth()
+	if !checked {
+		return transportUnknown
+	}
+	if !available {
+		return transportFailed
+	}
+	return transportHealthy
+}
+
+// A name is display metadata. Ordinary acquisition always uses the current
+// profile. Only an already admitted, unchanged key may retain a positive
+// name match, and only by explicit choice of the application owner.
+func (p *poolOutbound) bindingState(j config.JobConfig, lease jobs.Lease, sample jobs.Measurement, candidates int) (string, string) {
 	if lease.Policy != p.options.JobPolicies[j.Name] {
-		return "policy_changed"
+		return "policy_changed", ""
 	}
 	if lease.Expired(time.Now()) {
-		return "expired"
+		return "expired", ""
 	}
 	if p.closed.Load() {
-		return "unavailable"
+		return "unavailable", ""
+	}
+	member := p.memberByTag[lease.Node]
+	if member == nil {
+		return "paused", "node_missing"
+	}
+	if member.shared != nil && member.shared.blacklistedFast.Load() {
+		member.shared.mu.Lock()
+		cooling := member.shared.cooldownUntil.After(time.Now())
+		member.shared.mu.Unlock()
+		if cooling {
+			return "paused", "cooldown"
+		}
+		return "paused", "blacklisted"
+	}
+	if !p.memberEligible(member, "tcp") {
+		return "paused", "node_unavailable"
 	}
 	profile := p.profiles[j.Profile]
-	if profile == nil || !p.memberEligibleForProfile(p.memberByTag[lease.Node], "tcp", profile) {
-		return "paused"
+	if profile == nil {
+		return "paused", "profile_mismatch"
 	}
-	if j.AutomaticSelection() && (!sample.Success || time.Since(sample.CheckedAt) > jobMeasurementMaxAge(j, candidates)) {
-		return "paused"
+	reason := ""
+	if _, matches := profile.allowed[member.tag]; !matches {
+		if !profile.renameOnly[member.tag] {
+			return "paused", "profile_mismatch"
+		}
+		if (j.PinContinuity != config.PinRename && j.PinContinuity != config.PinVerified) || j.Mode != "pinned" || j.AutomaticSelection() || j.EffectiveFailurePolicy() != config.JobFailureStrict {
+			return "paused", "name_mismatch"
+		}
+		reason = "name_retained"
 	}
-	if j.DirectIngress() {
-		if meta, ok := p.options.Metadata[lease.Node]; !ok || meta.Port == 0 {
-			return "paused"
+	if profile.minQuality > 0 && memberQualityScore(member) < profile.minQuality {
+		return "paused", "quality"
+	}
+	if j.AutomaticSelection() {
+		if sample.CheckedAt.IsZero() || time.Since(sample.CheckedAt) > jobMeasurementMaxAge(j, candidates) {
+			return "paused", "benchmark_pending"
+		}
+		if !sample.Success {
+			return "paused", "benchmark_failed"
 		}
 	}
-	return "ready"
+	if j.DirectIngress() && p.options.Metadata[lease.Node].Port == 0 {
+		return "paused", "port_missing"
+	}
+	return "ready", reason
 }
+
 func (p *poolOutbound) pickJobMember(j config.JobConfig, network string, tried map[string]struct{}) (*memberState, error) {
 	if network != "tcp" {
 		return nil, fmt.Errorf("jobs support TCP HTTP/SOCKS connections only")
@@ -597,7 +670,7 @@ func (p *poolOutbound) accessForLease(j config.JobConfig, l jobs.Lease, candidat
 		values, _ := p.jobStore.Measurements(p.options.JobPolicies[j.Name])
 		sample = values[l.Node]
 	}
-	a.State = p.jobLeaseState(j, l, sample, candidates)
+	a.State, a.BindingReason = p.bindingState(j, l, sample, candidates)
 	if a.State == "paused" && j.AutomaticFailover() && l.Policy == p.options.JobPolicies[j.Name] && !l.Expired(time.Now()) &&
 		(l.LastFailover == nil || time.Since(l.LastFailover.At) >= jobs.FailoverCooldown) && p.jobFailoverReason(j, l) != "" {
 		counts := p.jobStore.AccountCounts(j.Name)

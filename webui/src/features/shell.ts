@@ -1,4 +1,8 @@
 import { tr } from '../i18n';
+import { installCommands } from './commands';
+import { installReadingProgress } from './reading';
+import { installSelectMenu } from './select-menu';
+import { installSettingsNavigation } from './settings-nav';
 
 const messages: Record<string, string> = {
   '跳到主要内容':'Skip to main content', '主导航':'Main navigation', '打开导航':'Open navigation',
@@ -8,6 +12,13 @@ const messages: Record<string, string> = {
   '重试看板更新':'Retry dashboard update', '修改节点配置后需重载核心生效。':'Reload the core to apply node configuration changes.',
   '外观':'Appearance', '浅色':'Light', '深色':'Dark', '地域连通率':'Region availability',
   '最优节点延迟':'Fastest nodes', '实时流量带宽':'Live bandwidth', '稳定性掉线排行':'Least stable nodes',
+  '命令面板':'Commands', '关闭命令面板':'Close commands', '搜索页面或操作':'Search pages or actions',
+  '页面':'Pages', '快捷操作':'Actions', '搜索结果':'Search results', '没有匹配的命令':'No matching commands',
+  '选择':'Select', '执行':'Run', '本页阅读进度':'Reading progress', '回到顶部':'Back to top',
+  '设置分区':'Settings sections', '本页目录':'On this page', '跳转到设置分区':'Jump to section',
+  '上一分区':'Previous section', '下一分区':'Next section',
+  '强调色':'Accent color', '蓝色':'Blue', '紫色':'Violet', '青色':'Teal', '粉色':'Pink',
+  '更改外观':'Change appearance', '更改界面语言':'Change language', '搜索账号绑定':'Search account bindings', '搜索节点':'Search nodes',
 };
 
 export function installShell(): void {
@@ -61,6 +72,17 @@ export function installShell(): void {
   sidebar.addEventListener('keydown', event => { if (event.key === 'Escape') hideTooltip(); });
   sidebar.addEventListener('scroll', hideTooltip, true);
   const close = (): void => { if (drawer.open) drawer.close(); opener.setAttribute('aria-expanded','false'); };
+  installSelectMenu();
+  installCommands(close, installReadingProgress(main));
+  installSettingsNavigation(main);
+  const root = document.documentElement;
+  for (const choice of document.querySelectorAll<HTMLInputElement>('input[name="uiAccent"]')) {
+    if (choice.value === root.dataset.accent) choice.checked = true;
+    choice.addEventListener('change', () => {
+      root.dataset.accent = choice.value;
+      try { localStorage.setItem('uiAccent', choice.value); } catch { /* Keep the color for this session. */ }
+    });
+  }
   const layout = (): void => {
     const wasOpen = drawer.open;
     const sidebarHadFocus = sidebar.contains(document.activeElement);
@@ -77,6 +99,9 @@ export function installShell(): void {
     collapsed = !collapsed; hideTooltip();
     try { localStorage.setItem('sidebarCollapsed', String(collapsed)); } catch { /* Optional preference. */ }
     sync(); window.dispatchEvent(new Event('resize'));
+  });
+  slot.addEventListener('transitionend', event => {
+    if (event.target === slot && event.propertyName === 'flex-basis') window.dispatchEvent(new Event('resize'));
   });
   opener.addEventListener('click', () => {
     drawer.showModal(); opener.setAttribute('aria-expanded','true');

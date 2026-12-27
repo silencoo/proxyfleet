@@ -150,14 +150,14 @@ class EndpointController implements EndpointsModule {
           <div class="endpoint-row-head">
             <div class="endpoint-identity"><span class="endpoint-index">${String(index + 1).padStart(2, '0')}</span><strong>${escapeHTML(endpoint.name || '未命名 Endpoint')}</strong><span class="badge ${status.className}" data-endpoint-status title="${escapeHTML(endpoint.message)}">${status.label}</span></div>
             <div class="endpoint-actions">
-              <label class="endpoint-enabled" for="${id}-enabled"><input id="${id}-enabled" type="checkbox" data-field="enabled" ${endpoint.enabled ? 'checked' : ''}><span>启用</span></label>
+              <label class="endpoint-enabled" for="${id}-enabled"><input id="${id}-enabled" type="checkbox" role="switch" data-field="enabled" ${endpoint.enabled ? 'checked' : ''}><span>启用</span></label>
               <button type="button" class="btn btn-sm btn-danger" data-remove-endpoint="${index}" ${this.endpoints.length === 1 ? 'disabled title="至少保留一个 Endpoint"' : ''}><svg class="icon"><use href="#i-trash"></use></svg><span>删除</span></button>
             </div>
           </div>
           <div class="endpoint-fields">
             <div class="form-group"><label for="${id}-name">名称</label><input id="${id}-name" class="setting-input" data-field="name" value="${escapeHTML(endpoint.name)}" placeholder="default" autocomplete="off"></div>
             <div class="form-group"><label for="${id}-address">监听地址</label><input id="${id}-address" class="setting-input tt-mono" data-field="address" value="${escapeHTML(endpoint.address)}" placeholder="127.0.0.1" inputmode="decimal"></div>
-            <div class="form-group"><label for="${id}-port">端口</label><input id="${id}-port" type="number" min="1" max="65535" class="setting-input" data-field="port" value="${endpoint.port || ''}" placeholder="2323"></div>
+            <div class="form-group"><label for="${id}-port">端口</label><input id="${id}-port" type="text" inputmode="numeric" data-min="1" data-max="65535" class="setting-input" data-field="port" value="${endpoint.port || ''}" placeholder="2323"></div>
             <div class="form-group"><label for="${id}-profile">固定 Profile</label><select id="${id}-profile" class="setting-input" data-field="profile">${this.profileOptions(endpoint.profile)}</select><div class="field-help">留空时允许访问全部节点，并支持 base@profile。</div></div>
             <div class="form-group"><label for="${id}-username">用户名（可选）</label><input id="${id}-username" class="setting-input" data-field="username" value="${escapeHTML(endpoint.username)}" autocomplete="off"></div>
             <div class="form-group"><label for="${id}-password">密码（可选）</label><div class="sensitive-field"><input id="${id}-password" type="password" class="setting-input" data-field="password" value="${escapeHTML(endpoint.password)}" autocomplete="new-password"><button type="button" class="sensitive-toggle" data-toggle-endpoint-secret aria-label="显示密码" title="显示密码" aria-pressed="false"><svg class="icon"><use href="#i-eye"></use></svg></button></div></div>

@@ -124,20 +124,54 @@ func TestAliasScopeAndStartupCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(aliasJobEnv, "")
-	if verifyOnReload(cfg, cfg) || len(startupAliasNodes(cfg)) > 0 {
+	if len(reloadAliasPolicies(cfg, cfg)) != 0 || len(startupAliasNodes(cfg)) > 0 {
 		t.Fatal("must be opt in")
 	}
 	t.Setenv(aliasJobEnv, "test")
-	if !verifyOnReload(cfg, cfg) || len(aliasPairs(startupAliasNodes(cfg), []config.NodeConfig{sampleAlias("new")})) != 1 {
+	if len(reloadAliasPolicies(cfg, cfg)) == 0 || len(aliasPairs(startupAliasNodes(cfg), []config.NodeConfig{sampleAlias("new")})) != 1 {
 		t.Fatal("cached subscription node not recognized")
 	}
 	changed := cfg.Clone()
 	changed.Subscriptions = []string{"https://another.example.com"}
-	if verifyOnReload(cfg, changed) {
+	if len(reloadAliasPolicies(cfg, changed)) != 0 {
 		t.Fatal("changed provider")
 	}
 	cfg.Jobs[0].FailurePolicy = "failover"
-	if verifyOnReload(cfg, cfg) {
+	if len(reloadAliasPolicies(cfg, cfg)) != 0 {
 		t.Fatal("must be strict")
 	}
+}
+
+func TestAliasVerificationScopesEachOptIn(t *testing.T) {
+	t.Setenv(aliasJobEnv, "")
+	cfg := &config.Config{Mode: "hybrid",
+		SubscriptionSources: []config.SubscriptionSourceConfig{{URL: "https://provider.example", Headers: map[string]string{"X-Account": "a"}}},
+		Profiles:            []config.ProfileConfig{{Name: "profile"}},
+		Jobs: []config.JobConfig{
+			{Name: "shared", Mode: "pinned", Selection: "manual", Profile: "profile", Ingress: "shared", PinContinuity: config.PinVerified},
+			{Name: "dedicated", Mode: "pinned", Selection: "manual", Profile: "profile", Ingress: "endpoint", PinContinuity: config.PinVerified},
+			{Name: "strict", Mode: "pinned", Selection: "manual", Profile: "profile", Ingress: "shared"},
+		}}
+	check := func(next *config.Config, n int) {
+		t.Helper()
+		policies := reloadAliasPolicies(cfg, next)
+		if len(policies) != n || policies["strict"] != "" {
+			t.Fatalf("wrong application scope: %v", policies)
+		}
+	}
+	next := cfg.Clone()
+	check(next, 2)
+	next.Jobs[0].PinContinuity = config.PinRename
+	check(next, 1)
+	next.Jobs[1].SessionTTL = "1h"
+	check(next, 0)
+	next = cfg.Clone()
+	next.SubscriptionSources[0].Headers["X-Account"] = "b"
+	check(next, 0)
+	next = cfg.Clone()
+	next.SubscriptionSources = append(next.SubscriptionSources, config.SubscriptionSourceConfig{URL: "https://other.example"})
+	check(next, 0)
+	next = cfg.Clone()
+	next.Profiles[0].NameRegex = "changed"
+	check(next, 0)
 }

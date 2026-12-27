@@ -1,6 +1,8 @@
 import { copyText, readJSON } from '../api';
 import { tr, translateTree, localizedAPIMessage, setText, setDate } from '../i18n';
 import { jobMessages } from './jobs-messages';
+import { scrollBehavior } from './reading';
+import { validateNumericField } from './numeric-fields';
 
 export interface JobConfig {
   [key: string]: string | number;
@@ -13,12 +15,13 @@ export interface JobConfig {
 interface SelectedNode { node: string; name?: string; duration_ms?: number; success_rate?: number; checked_at?: string }
 interface JobStatus { name: string; mode: string; selection: string; candidates: number; measured: number; refreshing: boolean; selected: SelectedNode[] }
 interface FailoverEvent { at: string; from_node: string; to_node: string; from_name?: string; to_name?: string; reason: string }
-interface SessionInfo { failover_count?: number; last_failover?: FailoverEvent; job: string; session: string; node: string; node_name?: string; state: string; expires_at: string; permanent?: boolean; revision: string; last_used_at?: string; active_connections?: number; reclaim_at?: string }
+interface SessionInfo { binding_reason?: string; failover_count?: number; last_failover?: FailoverEvent; job: string; session: string; node: string; node_name?: string; state: string; expires_at: string; permanent?: boolean; revision: string; last_used_at?: string; active_connections?: number; reclaim_at?: string }
 interface NodeCapacity { node: string; name: string; accounts: number; limit: number; available: boolean }
-interface Access extends SessionInfo { proxy_url?: string; concurrency: number; timeout: string }
+interface Access extends SessionInfo { failover_available?: boolean; proxy_url?: string; concurrency: number; timeout: string }
 interface SessionPage { sessions: SessionInfo[]; pagination: { page: number; total_items: number; total_pages: number } }
 
 function validFailover(s: SessionInfo): boolean {
+  if(s.binding_reason!==undefined && typeof s.binding_reason!=="string") return false;
   if(s.failover_count!==undefined&&(!Number.isSafeInteger(s.failover_count)||s.failover_count<0))return false;
   const e=s.last_failover;if(e===undefined)return true;
   return !!e&&typeof e.at==='string'&&Number.isFinite(Date.parse(e.at))&&typeof e.from_node==='string'&&typeof e.to_node==='string'&&typeof e.reason==='string'
@@ -51,6 +54,28 @@ const esc = (value: unknown): string => String(value ?? '').replace(/[&<>"']/g, 
 const icon = (name: string): string => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
 const stateSource = (state: string): string => ({ready:'可用', paused:'已暂停', expired:'已过期', policy_changed:'配置已变更', removed:'任务已删除', unavailable:'运行时不可用'} as Record<string,string>)[state] || state;
 const stateLabel = (state: string): string => tr(stateSource(state));
+const bindingReasons: Record<string,string> = {
+  name_retained:'节点已改名，仍使用原节点 ID。',
+  name_mismatch:'原节点已改名，不再匹配名称规则。请检查订阅更新策略。',
+  node_missing:'原节点 ID 已不在订阅或节点列表中。',
+  blacklisted:'节点已被禁用。请检查黑名单。',
+  cooldown:'节点正在冷却，稍后重试。',
+  node_unavailable:'节点暂不可用。请检查健康状态。',
+  profile_mismatch:'节点不符合当前 Profile 规则。',
+  quality:'节点质量低于 Profile 要求。',
+  benchmark_pending:'等待最新的目标测速结果。',
+  benchmark_failed:'最近一次目标测速未通过。',
+  port_missing:'节点没有可用的独立端口。',
+};
+function bindingStatus(s: SessionInfo): string {
+  const reason = s.binding_reason && bindingReasons[s.binding_reason];
+  return `<span class="binding-state" data-state="${esc(s.state)}">${esc(stateLabel(s.state))}</span>${reason ? `<div class="binding-reason">${esc(tr(reason))}</div>` : ''}`;
+}
+const continuityOptions: [string,string][] = [
+  ['', '严格匹配当前规则'],
+  ['rename', '改名后保留原节点'],
+  ['verified', '保留改名节点并验证 AnyTLS 别名'],
+];
 const date = (value: string): string => value && !value.startsWith('0001-') ? new Date(value).toLocaleString(document.documentElement.lang || undefined) : '—';
 const expiry = (s: SessionInfo): string => s.permanent ? tr('永久绑定') : date(s.expires_at);
 const shortNodeID = (id: string): string => id.length>28 ? `${id.slice(0,17)}…${id.slice(-6)}` : id;
@@ -75,13 +100,15 @@ function policySummary(j?: JobConfig): string {
   if (!j || j.mode!=='pinned') return `<p class="job-policy-note">${esc(bindingHelp(j))}</p>`;
   const ttl=durationMS(j.session_ttl || '');
   const limit=j.max_accounts_per_node;
-  const rows: [string,string][] = [
+  const rows: [string,string,string?][] = [
     ['新账号接入',tr(ingressOf(j)==='direct'?'通过 API / 面板创建':'首次连接自动绑定')],
     ['新绑定有效期',Number.isFinite(ttl) ? (ttl===0 ? tr('永久 · 重启保留') : tr('{ttl} · 重启保留',{ttl:j.session_ttl})) : '—'],
     ['每节点账号上限',Number.isInteger(limit)&&limit>=0 ? (limit===0?tr('不限（按应用）'):limit===1?tr('一账号一节点（按应用）'):tr('{count} 个（按应用）',{count:limit})) : '—'],
-    ['节点故障策略',tr(j.failure_policy==='failover'?'故障转移 · 自动换节点':j.failure_policy==='strict'?'严格固定 · 故障暂停':'策略未知')],
+    ['节点故障策略',tr(j.failure_policy==='failover'?'故障转移 · 自动换节点':j.failure_policy==='strict'?'严格固定 · 故障暂停':'策略未知'),j.failure_policy],
   ];
-  return `<dl class="job-policy-summary">${rows.map(([label,value])=>`<div><dt>${esc(tr(label))}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+  const rule = continuityOptions.find(([key]) => key === (j.pin_continuity || ''));
+  if (rule) rows.push(['订阅更新', tr(rule[1]), rule[0] || 'strict']);
+  return `<dl class="job-policy-summary">${rows.map(([label,value,policy])=>`<div><dt>${esc(tr(label))}</dt><dd${policy?` data-policy="${esc(policy)}"`:''}>${esc(value)}</dd></div>`).join('')}</dl>
     <p class="job-policy-note">${esc(ingressOf(j)==='direct'?bindingHelp(j):tr('仅从应用候选池分配；满额拒绝，不自动扩大候选范围。'))}</p><p class="field-help">${esc(tr('支持手动迁移；已有绑定的到期时间以绑定列表为准。'))}</p>`;
 }
 
@@ -124,12 +151,15 @@ class JobsEditor {
       });
       if(result.mode!=='pinned'||result.ingress==='direct') result.session_idle_timeout='0';
       if(result.mode!=='pinned'||result.ingress==='direct')result.failure_policy='strict';
+      if (!result.pin_continuity || result.mode!=='pinned' || result.failure_policy!=='strict' || result.selection!=='manual') {
+        delete result.pin_continuity;
+      }
       return result;
     });
   }
   private field(job: JobConfig, index: number, key: string, label: string, help = '', bounds?: [number,number]): string {
     const id = `job-${index}-${key}`;
-    const control = key==='body_contains' ? `<textarea id="${id}" class="setting-input" data-job-field="${key}" rows="2" aria-describedby="${id}-error ${id}-help">${esc(job[key])}</textarea>` : `<input id="${id}" class="setting-input" data-job-field="${key}" value="${esc(job[key])}" ${bounds ? `type="number" min="${bounds[0]}" max="${bounds[1]}" step="1"` : 'type="text"'} aria-describedby="${id}-error ${id}-help" autocomplete="off">`;
+    const control = key==='body_contains' ? `<textarea id="${id}" class="setting-input" data-job-field="${key}" rows="2" aria-describedby="${id}-error ${id}-help">${esc(job[key])}</textarea>` : `<input id="${id}" class="setting-input" data-job-field="${key}" value="${esc(job[key])}" ${bounds ? `type="text" inputmode="numeric" data-min="${bounds[0]}" data-max="${bounds[1]}" data-step="1"` : 'type="text"'} aria-describedby="${id}-error ${id}-help" autocomplete="off">`;
     return `<div class="form-group"><label for="${id}">${label}</label>${control}
       <div id="${id}-help" class="field-help">${help}</div><div id="${id}-error" class="field-error" role="alert"></div></div>`;
   }
@@ -143,12 +173,12 @@ class JobsEditor {
   }
   private select(index: number, key: string, label: string, options: [string,string][], value: string): string {
     const id = `job-${index}-${key}`;
-    return `<div class="form-group"><label for="${id}">${label}</label><select id="${id}" class="setting-input" data-job-field="${key}" aria-describedby="${id}-error${key==='failure_policy'?` job-${index}-failover-help`:''}">${options.map(([v,l])=>`<option value="${esc(v)}" ${v===value?'selected':''}>${esc(l)}</option>`).join('')}</select><div class="field-error" id="${id}-error" role="alert"></div></div>`;
+    return `<div class="form-group"><label for="${id}">${label}</label><select id="${id}" class="setting-input" data-job-field="${key}" aria-describedby="${id}-error${key==='failure_policy'?` job-${index}-failover-help`:key==='pin_continuity'?` job-${index}-continuity-help`:''}">${options.map(([v,l])=>`<option value="${esc(v)}" ${v===value?'selected':''}>${esc(l)}</option>`).join('')}</select><div class="field-error" id="${id}-error" role="alert"></div></div>`;
   }
   private render(): void {
     const list = this.mount.querySelector<HTMLElement>('[data-job-list]')!;
     list.innerHTML = this.jobs.length ? this.jobs.map((j,i) => `<details class="job-config-row" data-job-row ${i===this.jobs.length-1?'open':''}>
-      <summary><strong data-job-title>${esc(j.name || tr('新任务'))}</strong><span>${esc(modeLabel(j.mode))} / ${esc(selectionLabel(j.selection))}</span></summary>
+      <summary><strong data-job-title>${esc(j.name || tr('新任务'))}</strong><span data-mode="${esc(j.mode)}">${esc(modeLabel(j.mode))} / ${esc(selectionLabel(j.selection))}</span></summary>
       <div class="job-config-body"><div class="job-row-actions"><button type="button" class="btn btn-sm btn-danger" data-remove-job="${i}">${icon('trash')}<span>删除应用</span></button></div>
       <div class="job-grid">${this.field(j,i,'name','应用 ID','稳定的应用标识，1–32 位小写字母、数字、点、下划线或连字符；改名不会迁移已有绑定。')}
       ${this.select(i,'mode','连接策略',[['pooled','pooled · 新连接分配节点'],['pinned','pinned · 固定会话节点']],j.mode)}
@@ -168,6 +198,10 @@ class JobsEditor {
       ${this.field(j,i,'timeout','请求超时','100ms–2m；同时用于自动测速超时。')}</div></fieldset>
       <fieldset class="job-fieldset" data-pinned-fields><legend>账号绑定设置</legend><div class="job-grid">
       ${this.select(i,'failure_policy','节点故障策略',[['strict','严格固定 · 故障暂停（默认）'],['failover','故障转移 · 保持会话 ID，自动换节点']],j.failure_policy)}
+      <div class="job-continuity" data-continuity>
+        ${this.select(i,'pin_continuity','订阅更新',continuityOptions,String(j.pin_continuity||''))}
+        <div class="field-help" id="job-${i}-continuity-help" data-continuity-help></div>
+      </div>
       ${this.field(j,i,'session_ttl','绑定有效期','0 表示永久绑定（默认）；也可填写 1m–168h。旧绑定需通过迁移操作应用新的有效期。')}
       ${this.field(j,i,'session_idle_timeout','空闲绑定回收','0 关闭（默认）；1m–720h，例如 24h。最后一条连接关闭后计时，活跃连接不会回收。回收后再次使用该 ID 可能分配其他节点。')}
       ${this.field(j,i,'max_accounts_per_node','每节点账号上限','按应用计算；0 不限，1 为一账号一节点。暂停和过期绑定仍占名额，满额拒绝分配。',[0,4096])}
@@ -217,14 +251,29 @@ class JobsEditor {
     const failure=row.querySelector<HTMLSelectElement>('[data-job-field="failure_policy"]')!;
     failure.disabled=!pinned||ingress==='direct';
     if(failure.disabled)failure.value='strict';
+    const continuity = row.querySelector<HTMLSelectElement>('[data-job-field="pin_continuity"]')!;
+    continuity.disabled = !pinned || auto || failure.value !== 'strict';
+    row.querySelector<HTMLElement>('[data-continuity]')!.hidden = continuity.disabled;
+    if (continuity.disabled) continuity.value = '';
+    const permanent = durationMS(row.querySelector<HTMLInputElement>('[data-job-field="session_ttl"]')!.value.trim()) === 0;
+    continuity.querySelector<HTMLOptionElement>('option[value="verified"]')!.disabled = !permanent || ingress === 'direct';
+    const help = continuity.value === 'verified'
+      ? '仅限永久绑定且仅启用一个订阅。AnyTLS 同名主机变更时，通过两个节点访问 api.ipify.org 验证出口，同时核对 DNS 和连接参数。无法验证时暂停。'
+      : continuity.value === 'rename'
+      ? '仅已有绑定可保留同一节点 ID。新账号仍须匹配名称，排除规则、地区、质量和黑名单始终生效。'
+      : '改名后仍匹配规则就能继续使用。若名称不再匹配，严格固定会暂停该账号。';
+    setText(row.querySelector<HTMLElement>('[data-continuity-help]')!, help);
     row.querySelector<HTMLElement>('[data-manual-note]')!.hidden=auto;
     const size = row.querySelector<HTMLInputElement>('[data-job-field="size"]')!;
-    size.min=auto?'1':'0';
+    size.dataset.min=auto?'1':'0';
     if (auto && Number(size.value)===0) size.value='5';
+    validateNumericField(size);
   }
   private updatePolicyCopy(row: HTMLElement): void {
     const value=(key:string)=>row.querySelector<HTMLSelectElement>(`[data-job-field="${key}"]`)!.value;
-    row.querySelector<HTMLElement>('summary > span')!.textContent=`${modeLabel(value('mode'))} / ${selectionLabel(value('selection'))}`;
+    const summary = row.querySelector<HTMLElement>('summary > span')!;
+    summary.dataset.mode = value('mode');
+    summary.textContent=`${modeLabel(value('mode'))} / ${selectionLabel(value('selection'))}`;
     row.querySelector<HTMLElement>('[data-binding-note]')!.textContent=bindingHelp({mode:value('mode'),ingress:value('ingress')});
   }
   private changed(event: Event): void {
@@ -238,7 +287,7 @@ class JobsEditor {
       const password=row.querySelector<HTMLInputElement>('[data-job-field="password"]')!;
       if(input.value==='shared'&&!password.value)password.value=applicationSecret();
     }
-    if (['mode','selection','ingress'].includes(input.dataset.jobField || '')) this.toggle(row);
+    if (['mode','selection','ingress','failure_policy','pin_continuity','session_ttl'].includes(input.dataset.jobField || '')) this.toggle(row);
     row.querySelector<HTMLElement>('[data-job-title]')!.textContent=row.querySelector<HTMLInputElement>('[data-job-field="name"]')!.value || tr('新任务');
     this.updatePolicyCopy(row);
   }
@@ -258,6 +307,9 @@ class JobsEditor {
       if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(j.name) || names.has(j.name)) return fail(i,'name',tr('应用 ID无效或重复。'));
       names.add(j.name);
       if(!['strict','failover'].includes(j.failure_policy))return fail(i,'failure_policy',tr('请选择严格固定或故障转移。'));
+      if (j.pin_continuity==='verified' && (j.ingress==='direct'||durationMS(j.session_ttl)!==0)) {
+        return fail(i,'pin_continuity',tr('验证别名需要永久绑定和统一端口或独立入口。'));
+      }
       if (!profiles.has(j.profile)) return fail(i,'profile',tr('请选择已配置的 Profile。'));
       if(j.password) {
         const bytes=new TextEncoder().encode(j.password).length;
@@ -350,7 +402,7 @@ class JobsRuntime {
   private pending=new Set<string>();
   private proxyURL='';
   constructor(private mount: HTMLElement) {
-    mount.innerHTML=`<div class="job-toolbar page-heading"><h1>应用代理</h1><div class="job-actions"><button type="button" class="btn" data-configure-jobs>${icon('settings')}<span>配置应用</span></button><button type="button" class="btn" data-reload-jobs>${icon('refresh')}<span>刷新状态</span></button></div></div>
+    mount.innerHTML=`<div class="job-toolbar page-heading"><h1>应用代理</h1><div class="job-actions"><button type="button" class="btn" data-jump-bindings>查看绑定</button><button type="button" class="btn" data-configure-jobs>${icon('settings')}<span>配置应用</span></button><button type="button" class="btn" data-reload-jobs>${icon('refresh')}<span>刷新状态</span></button></div></div>
       <p class="field-help" data-jobs-updated role="status"></p><div class="job-error" data-runtime-error role="alert"></div><div data-job-status-list></div>
       <section class="panel job-access"><div class="panel-header"><h2 class="panel-title">应用访问助手</h2></div><form data-job-access-form class="job-section-body">
       <div class="job-grid job-access-fields"><div class="form-group"><label for="jobAccessName">应用</label><select id="jobAccessName" class="setting-input" data-access-job></select></div>
@@ -360,12 +412,12 @@ class JobsRuntime {
       <div class="job-actions"><button type="submit" class="btn btn-primary" data-acquire-job aria-describedby="jobAccessHelp">获取入口 / 创建会话</button></div>
       <div class="job-access-result" data-access-result role="status"></div><div class="job-error" data-access-error role="alert"></div>
       <div class="form-group" data-access-output hidden><label for="jobAccessURL">代理 URI</label><div class="copy-row"><input id="jobAccessURL" type="password" class="setting-input tt-mono" readonly><button type="button" class="btn" data-reveal-job-url aria-pressed="false">显示</button><button type="button" class="btn" data-copy-job-url>${icon('copy')}<span>复制</span></button></div><div class="field-help">地址包含代理凭据。并发和请求超时由爬虫执行；已有隧道不会因会话到期而自动关闭。</div></div></form></section>
-      <section class="panel job-sessions"><div class="panel-header"><h2 class="panel-title">账号绑定</h2><button type="button" class="btn btn-sm" data-reload-sessions>刷新会话</button></div>
+      <section class="panel job-sessions"><div class="panel-header"><h2 class="panel-title" id="bindingListTitle" tabindex="-1">账号绑定</h2><button type="button" class="btn btn-sm" data-reload-sessions>刷新会话</button></div>
       <div class="job-section-body"><div class="job-grid job-session-filters"><div class="form-group"><label for="jobSessionSearch">搜索会话 / 节点</label><input id="jobSessionSearch" class="setting-input" data-session-search type="search"></div>
       <div class="form-group"><label for="jobSessionFilter">应用筛选</label><select id="jobSessionFilter" class="setting-input" data-session-job><option value="">全部应用</option></select></div>
       <div class="form-group"><label for="jobSessionState">会话状态</label><select id="jobSessionState" class="setting-input" data-session-state><option value="">全部状态</option>${['ready','paused','expired','policy_changed','removed','unavailable'].map(s=>`<option value="${s}">${esc(stateSource(s))}</option>`).join('')}</select></div></div>
       <p class="field-help">查看列表不会创建或续期绑定。迁移或解绑前请停止该账号并关闭旧连接；已有隧道不会自动切换。</p><div class="job-error" data-session-error role="alert"></div><div data-session-list></div>
-      <div class="job-pagination"><span data-session-count role="status"></span><button type="button" class="btn btn-sm" data-session-prev>上一页</button><label for="jobSessionPage">页码</label><input id="jobSessionPage" type="number" min="1" value="1" class="setting-input" data-session-page><button type="button" class="btn btn-sm" data-session-go>跳转</button><button type="button" class="btn btn-sm" data-session-next>下一页</button></div></div></section>
+      <div class="job-pagination"><span data-session-count role="status"></span><button type="button" class="btn btn-sm" data-session-prev>上一页</button><label for="jobSessionPage">页码</label><input id="jobSessionPage" type="text" inputmode="numeric" data-min="1" value="1" class="setting-input" data-session-page><button type="button" class="btn btn-sm" data-session-go>跳转</button><button type="button" class="btn btn-sm" data-session-next>下一页</button></div></div></section>
       <section class="panel job-binding-editor" data-binding-editor hidden aria-labelledby="bindingEditorTitle"><div class="panel-header"><h2 id="bindingEditorTitle" class="panel-title">迁移 / 更新绑定</h2></div><form data-binding-form class="job-section-body">
       <div data-binding-identity></div><p class="field-help">选择原节点可保留节点并应用当前有效期和策略；选择其他节点会迁移账号。请先停止该账号并关闭旧连接。</p>
       <div class="form-group"><label for="bindingTarget">目标节点</label><select id="bindingTarget" class="setting-input" required data-binding-target aria-describedby="bindingLoadState bindingError"></select></div>
@@ -493,7 +545,7 @@ class JobsRuntime {
     const expanded=new Set([...this.mount.querySelectorAll<HTMLElement>('[data-status-job]')].filter(card=>card.querySelector('details')?.open).map(card=>card.dataset.statusJob));
     this.mount.querySelector<HTMLElement>('[data-job-status-list]')!.innerHTML=this.jobs.length?this.jobs.map(j=>{
       const cfg=this.configs.find(c=>c.name===j.name);
-      return `<article class="panel job-status-card" data-status-job="${esc(j.name)}"><div class="panel-header"><h2 class="panel-title" translate="no">${esc(j.name)}</h2><div class="job-actions"><span>${esc(modeLabel(j.mode))} · ${esc(selectionLabel(j.selection))}</span>${j.selection==='auto'?`<button type="button" class="btn btn-sm" data-refresh-job="${esc(j.name)}" ${j.refreshing||this.pending.has(`refresh:${j.name}`)?'disabled':''}>${j.refreshing?tr('测速中…'):tr('立即测速')}</button>`:''}</div></div>
+      return `<article class="panel job-status-card" data-status-job="${esc(j.name)}"><div class="panel-header"><h2 class="panel-title" translate="no">${esc(j.name)}</h2><div class="job-actions"><span data-mode="${esc(j.mode)}">${esc(modeLabel(j.mode))} · ${esc(selectionLabel(j.selection))}</span>${j.selection==='auto'?`<button type="button" class="btn btn-sm" data-refresh-job="${esc(j.name)}" ${j.refreshing||this.pending.has(`refresh:${j.name}`)?'disabled':''}>${j.refreshing?tr('测速中…'):tr('立即测速')}</button>`:''}</div></div>
         <div class="job-section-body"><p class="job-summary">${esc(tr('候选 {candidates} · 已测 {measured} · 可选 {selected}',{candidates:j.candidates,measured:j.measured,selected:j.selected.length}))}</p>${policySummary(cfg)}<p class="field-help">${tr('节点分组')}: <span translate="no">${esc(cfg?.profile||'—')}</span> · ${tr('代理入口')}: <span translate="no">${esc(!cfg?'—':ingressOf(cfg)==='shared'?tr('统一端口 · 应用密码'):cfg.endpoint||tr('独立节点端口'))}</span></p>
         ${j.selected.length?`<details ${expanded.has(j.name)?'open':''}><summary>${tr('查看选中节点')}</summary><ul class="job-node-list">${j.selected.map(n=>`<li><span class="tt-mono" translate="no">${esc(n.name||n.node)}</span>${n.duration_ms!==undefined?`<span>${n.duration_ms.toFixed(1)} ms · ${((n.success_rate||0)*100).toFixed(0)}%</span>`:''}</li>`).join('')}</ul></details>`:`<p class="job-empty">${tr(j.selection==='auto'?'暂无通过测速的可用节点，请检查目标或执行测速。':'Profile 内暂无可用节点，请检查匹配规则和健康状态。')}</p>`}</div></article>`;
     }).join(''):'<div class="panel job-empty">尚未配置应用。点击“配置应用”开始。</div>';
@@ -530,8 +582,17 @@ class JobsRuntime {
       this.accessOperation=this.api<Access>(`/api/jobs/${encodeURIComponent(name)}/acquire`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session})});
       const result=await this.accessOperation;
       if(!this.active||generation!==this.generation||accessRevision!==this.accessRevision||name!==this.value('[data-access-job]')||(job.mode==='pinned'&&session!==this.value('[data-access-session]').trim()))return;
-      this.mount.querySelector<HTMLElement>('[data-access-result]')!.innerHTML=`<div>${esc(stateLabel(result.state))}${result.session?` · ${tr('到期时间')}: ${esc(expiry(result))}`:''} · ${tr('请求并发数')}: ${esc(result.concurrency)} · ${tr('请求超时')}: ${esc(result.timeout)}</div>${result.node?this.renderNode(result.node,result.node_name):esc(name)}`;
-      if(result.state==='ready'&&result.proxy_url){this.proxyURL=result.proxy_url;this.showURL();}
+      this.mount.querySelector<HTMLElement>('[data-access-result]')!.innerHTML=`<div>${bindingStatus(result)}${result.session?` · ${tr('到期时间')}: ${esc(expiry(result))}`:''} · ${tr('请求并发数')}: ${esc(result.concurrency)} · ${tr('请求超时')}: ${esc(result.timeout)}</div>${result.node?this.renderNode(result.node,result.node_name):esc(name)}`;
+      const canRetry = result.state==='paused' && result.failover_available===true && cfg?.failure_policy==='failover';
+      if ((result.state==='ready' || canRetry) && result.proxy_url) {
+        this.proxyURL=result.proxy_url;
+        this.showURL();
+        if (canRetry) {
+          const note=document.createElement('p');
+          setText(note,'下次新连接将尝试故障转移，成功后才会更新绑定。');
+          this.mount.querySelector('[data-access-result]')!.append(note);
+        }
+      }
       else this.error('[data-access-error]',tr(this.configs.find(c=>c.name===name)?.failure_policy==='failover'?'暂时无法恢复绑定。请检查节点、容量或冷却状态；过期和配置变更仍需手动处理。':'此绑定不可用。节点恢复后可继续使用原绑定；如需手动迁移，请先停止客户端并关闭旧连接。'));
       await this.loadSessions();
     } catch(error){if(this.active&&generation===this.generation&&accessRevision===this.accessRevision&&name===this.value('[data-access-job]')&&(job.mode!=='pinned'||session===this.value('[data-access-session]').trim()))this.error('[data-access-error]',error);}
@@ -550,10 +611,45 @@ class JobsRuntime {
       this.sessionTotal=data.pagination.total_items;this.renderSessions();
     }catch(error){if(!abort.signal.aborted)this.error('[data-session-error]',error);}
   }
+  private sessionRow(s: SessionInfo): string {
+    const canMigrate = this.configs.some(j=>j.name===s.job && j.mode==='pinned');
+    const cleanup = s.reclaim_at ? tr('预计回收：{time}',{time:date(s.reclaim_at)})
+      : s.active_connections ? tr('连接使用中，暂停回收') : tr('未计划空闲回收');
+    return `<tr data-state="${esc(s.state)}">
+      <td class="binding-account"><strong translate="no">${esc(s.job)}</strong>
+        <div class="tt-mono" translate="no">${esc(s.session)}</div></td>
+      <td class="binding-node">${this.renderNode(s.node,s.node_name)}</td>
+      <td class="binding-status">${bindingStatus(s)}
+        <div class="field-help">${esc(expiry(s))}</div>${this.renderFailover(s)}</td>
+      <td class="binding-usage"><span>${esc(tr('活跃连接：{count}',{count:s.active_connections??0}))}</span>
+        <div class="field-help">${esc(tr('最近使用：{time}',{time:date(s.last_used_at||'')}))}</div>
+        <div class="field-help">${esc(cleanup)}</div></td>
+      <td class="binding-actions"><div class="job-actions">
+        <button type="button" class="btn btn-sm" data-migrate-job="${esc(s.job)}" data-migrate-session="${esc(s.session)}" ${canMigrate?'':'disabled'}>迁移 / 更新绑定</button>
+        <button type="button" class="btn btn-sm btn-danger" data-release-job="${esc(s.job)}" data-release-session="${esc(s.session)}">释放会话</button>
+      </div></td></tr>`;
+  }
   private renderSessions():void {
-      this.mount.querySelector<HTMLElement>('[data-session-list]')!.innerHTML=this.sessions.length?`<div class="job-table-wrap"><table class="job-session-table"><thead><tr><th>应用 / 账号</th><th>节点</th><th>状态 / 到期时间</th><th>连接 / 空闲回收</th><th>操作</th></tr></thead><tbody>${this.sessions.map(s=>`<tr><td><strong translate="no">${esc(s.job)}</strong><div class="tt-mono" translate="no">${esc(s.session)}</div></td><td>${this.renderNode(s.node,s.node_name)}</td><td>${stateLabel(s.state)}<div class="field-help">${esc(expiry(s))}</div>${this.renderFailover(s)}</td><td><span>${esc(tr("活跃连接：{count}",{count:s.active_connections??0}))}</span><div class="field-help">${esc(tr("最近使用：{time}",{time:date(s.last_used_at||"")}))}</div><div class="field-help">${esc(s.reclaim_at?tr("预计回收：{time}",{time:date(s.reclaim_at)}):(s.active_connections?tr("连接使用中，暂停回收"):tr("未计划空闲回收")))}</div></td><td><div class="job-actions"><button type="button" class="btn btn-sm" data-migrate-job="${esc(s.job)}" data-migrate-session="${esc(s.session)}" ${this.configs.some(j=>j.name===s.job&&j.mode==='pinned')?'':'disabled'}>迁移 / 更新绑定</button><button type="button" class="btn btn-sm btn-danger" data-release-job="${esc(s.job)}" data-release-session="${esc(s.session)}">释放会话</button></div></td></tr>`).join('')}</tbody></table></div>`:'<p class="job-empty">没有匹配的会话。</p>';
+      const ready = this.sessions.filter(s=>s.state==='ready').length;
+      const paused = this.sessions.filter(s=>s.state==='paused').length;
+      const other = this.sessions.length - ready - paused;
+      const summary = tr('本页 {count} 条',{count:this.sessions.length});
+      this.mount.querySelector<HTMLElement>('[data-session-list]')!.innerHTML=this.sessions.length?`
+        <div class="binding-totals"><strong>${esc(summary)}</strong>
+          <span class="binding-state" data-state="ready">${esc(stateLabel('ready'))} ${ready}</span>
+          <span class="binding-state" data-state="paused">${esc(stateLabel('paused'))} ${paused}</span>
+          ${other ? `<span>${esc(tr('其他状态'))} ${other}</span>` : ''}
+        </div>
+        <div class="job-table-wrap"><table class="job-session-table" aria-labelledby="bindingListTitle">
+          <thead><tr><th scope="col">应用 / 账号</th><th scope="col">节点</th>
+          <th scope="col">状态 / 到期时间</th><th scope="col">连接 / 空闲回收</th><th scope="col">操作</th></tr></thead>
+          <tbody>${this.sessions.map(s=>this.sessionRow(s)).join('')}</tbody>
+        </table></div>`:'<p class="job-empty">没有匹配的会话。</p>';
       setText(this.mount.querySelector<HTMLElement>('[data-session-count]')!,'共 {count} 条 · {page} / {pages} 页',{count:this.sessionTotal,page:this.page,pages:Math.max(1,this.pages)});
-      const input=this.mount.querySelector<HTMLInputElement>('[data-session-page]')!;input.value=String(this.page);input.max=String(Math.max(1,this.pages));
+    const input=this.mount.querySelector<HTMLInputElement>('[data-session-page]')!;
+    input.value=String(this.page);
+    input.dataset.max=String(Math.max(1,this.pages));
+    validateNumericField(input);
       this.mount.querySelector<HTMLButtonElement>('[data-session-prev]')!.disabled=this.page<=1;
       this.mount.querySelector<HTMLButtonElement>('[data-session-next]')!.disabled=this.page>=this.pages;
       translateTree(this.mount.querySelector('[data-session-list]')!);this.bindingControls();
@@ -564,7 +660,14 @@ class JobsRuntime {
     if(target.matches('[data-access-protocol]'))this.showURL();
     if(target.matches('[data-session-job],[data-session-state]')){this.page=1;void this.loadSessions();}
   }
-  private jumpPage():void {const page=Number(this.value('[data-session-page]'));if(Number.isInteger(page)&&page>=1&&page<=Math.max(1,this.pages)){this.page=page;void this.loadSessions();}}
+  private jumpPage():void {
+    const input=this.mount.querySelector<HTMLInputElement>('[data-session-page]')!;
+    input.required=true;
+    validateNumericField(input);
+    if (!input.reportValidity()) return;
+    this.page=Number(input.value);
+    void this.loadSessions();
+  }
   private bindingControls():void {
     const busy=this.pending.has('migration');
     for(const button of this.mount.querySelectorAll<HTMLButtonElement>('[data-migrate-job],[data-release-job]')) {
@@ -644,6 +747,11 @@ class JobsRuntime {
   }
   private async click(event:Event):Promise<void> {
     const target=event.target as Element;
+    if (target.closest('[data-jump-bindings]')) {
+      const heading=this.mount.querySelector<HTMLElement>('#bindingListTitle')!;
+      heading.focus({preventScroll:true});
+      heading.scrollIntoView({block:'start',behavior:scrollBehavior()});
+    }
     if(target.closest('[data-configure-jobs]')){await window.switchTab?.('settings');document.getElementById('jobSettingsMount')?.scrollIntoView({block:'start'});document.querySelector<HTMLButtonElement>('[data-add-job]')?.focus();}
     if(target.closest('[data-reload-jobs]'))void this.reload();
     if(target.closest('[data-reload-sessions]'))void this.loadSessions();

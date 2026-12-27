@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/silencoo/proxyfleet/internal/config"
@@ -57,16 +58,12 @@ func (p *poolOutbound) jobAssignmentCandidates(j config.JobConfig, candidates []
 		// The eligibility index also admits retries after blacklist expiry.
 		// That is not evidence of recovery: do not move a durable binding to a
 		// node whose most recent transport check still reports failure.
-		if member.entry != nil {
-			health := member.entry.ExportHealthState()
-			if health.InitialCheckDone {
-				if health.Available {
-					selected = append(selected, n)
-				}
-				continue
-			}
+		switch transportTier(member) {
+		case transportHealthy:
+			selected = append(selected, n)
+		case transportUnknown:
+			unknown = append(unknown, n)
 		}
-		unknown = append(unknown, n)
 	}
 	// During cold start, unknown nodes are a last resort, not preferable to
 	// confirmed healthy nodes merely because their account load is lower.
@@ -104,7 +101,11 @@ func (p *poolOutbound) commitJobFailover(ctx context.Context, use *jobConnection
 	if len(p.jobAssignmentCandidates(use.job, []jobs.SelectedNode{{Node: use.failover.Node()}}, "")) == 0 {
 		return jobs.ErrUnavailable
 	}
-	_, done, err := use.failover.Commit()
+	var maxAge time.Duration
+	if use.job.AutomaticSelection() {
+		maxAge = jobMeasurementMaxAge(use.job, p.jobStatus(use.job).Candidates)
+	}
+	_, done, err := use.failover.CommitMeasured(maxAge)
 	if err != nil {
 		return err
 	}

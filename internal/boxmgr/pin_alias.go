@@ -3,6 +3,7 @@ package boxmgr
 import (
 	"context"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -18,11 +19,12 @@ import (
 	"github.com/silencoo/proxyfleet/internal/builder"
 	"github.com/silencoo/proxyfleet/internal/config"
 	"github.com/silencoo/proxyfleet/internal/jobs"
+	"github.com/silencoo/proxyfleet/internal/outbound/pool"
 	"golang.org/x/net/publicsuffix"
 )
 
-// Opt in one job explicitly. Node keys remain exact and are never weakened
-// globally. Only a verified change of the first DNS label can move a pin.
+// Preserve the original single-job environment opt-in for pool deployments.
+// New opt-ins live on each job. Verification never changes global node keys.
 const aliasJobEnv = "PROXYFLEET_VERIFY_PIN_ALIASES"
 
 type aliasPair struct {
@@ -146,27 +148,55 @@ func aliasExit(ctx context.Context, ob adapter.Outbound) netip.Addr {
 	return ip
 }
 
-func aliasPolicy(cfg *config.Config, job string) string {
-	if job == "" || cfg == nil || cfg.Mode != "pool" || len(cfg.Subscriptions) != 1 {
-		return ""
+func aliasPolicies(cfg *config.Config) map[string]string {
+	if cfg == nil || (cfg.Mode != "pool" && cfg.Mode != "hybrid") || len(cfg.EnabledSubscriptionURLs()) != 1 {
+		return nil
 	}
+	policies := map[string]string{}
+	legacyJob := os.Getenv(aliasJobEnv)
 	for _, j := range cfg.Jobs {
-		if j.Name != job || j.Mode != "pinned" || j.EffectiveFailurePolicy() != config.JobFailureStrict || j.AutomaticSelection() || !j.SharedIngress() {
+		legacy := cfg.Mode == "pool" && j.SharedIngress() && j.Name == legacyJob && legacyJob != "" && j.PinContinuity == ""
+		if (!legacy && j.PinContinuity != config.PinVerified) || j.Mode != "pinned" || j.DirectIngress() || j.EffectiveFailurePolicy() != config.JobFailureStrict || j.AutomaticSelection() || j.LeaseTTL() != 0 {
 			continue
 		}
 		for _, p := range cfg.Profiles {
 			if p.Name == j.Profile {
-				return jobs.PolicyWithCertVerifyMode(j, p, cfg.SkipCertVerify, cfg.CertVerifyModeOrDefault())
+				policies[j.Name] = jobs.PolicyWithCertVerifyMode(j, p, cfg.SkipCertVerify, cfg.CertVerifyModeOrDefault())
+				break
 			}
 		}
 	}
-	return ""
+	return policies
 }
 
-func verifyOnReload(before, after *config.Config) bool {
-	job := os.Getenv(aliasJobEnv)
-	policy := aliasPolicy(after, job)
-	return policy != "" && aliasPolicy(before, job) == policy && slices.Equal(before.Subscriptions, after.Subscriptions)
+// A provider or policy change cannot authorize migration of another job's pins.
+func reloadAliasPolicies(before, after *config.Config) map[string]string {
+	next := aliasPolicies(after)
+	if len(next) == 0 || before == nil {
+		return nil
+	}
+	old := aliasPolicies(before)
+	if len(old) == 0 {
+		return nil
+	}
+	active := func(c *config.Config) config.SubscriptionSourceConfig {
+		for _, s := range c.EffectiveSubscriptionSources() {
+			if s.EnabledValue() {
+				return s
+			}
+		}
+		return config.SubscriptionSourceConfig{}
+	}
+	a, b := active(before), active(after)
+	if a.URL != b.URL || !maps.Equal(a.Headers, b.Headers) {
+		return nil
+	}
+	for job, policy := range next {
+		if old[job] != policy {
+			delete(next, job)
+		}
+	}
+	return next
 }
 
 // Startup can finish after only a small sample of the new nodes has been
@@ -195,10 +225,8 @@ func (m *Manager) aliasHealthy(ctx context.Context, tag string) bool {
 // Called under reloadMu, after the new pool is committed and health applied,
 // before the outgoing transports drain. MigrateJob rechecks capacity, health
 // and revision and persists the change atomically. Failures leave pins paused.
-func (m *Manager) reconcileAliases(ctx, runtimeCtx context.Context, instance *box.Box, cfg *config.Config, before []config.NodeConfig, startup bool) {
-	job := os.Getenv(aliasJobEnv)
-	policy := aliasPolicy(cfg, job)
-	if policy == "" || m.jobStore == nil || len(before) == 0 {
+func (m *Manager) reconcileAliases(ctx, runtimeCtx context.Context, instance *box.Box, cfg *config.Config, before []config.NodeConfig, startup bool, policies map[string]string) {
+	if len(policies) == 0 || m.jobStore == nil || len(before) == 0 {
 		return
 	}
 	controller, ok := m.jobController().(jobs.BindingController)
@@ -209,9 +237,17 @@ func (m *Manager) reconcileAliases(ctx, runtimeCtx context.Context, instance *bo
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	attempted, moved := 0, 0
+	// Multiple accounts often share one exit. Probe each pair at most once
+	// within this reload, while checking each lease and its capacity separately.
+	checked := map[string]bool{}
 	for _, l := range m.jobStore.Leases() {
 		pair, match := pairs[l.Node]
-		if !match || l.Job != job || l.Policy != policy || !l.Permanent || ctx.Err() != nil {
+		policy, optedIn := policies[l.Job]
+		if !match || !optedIn || l.Policy != policy || !l.Permanent || ctx.Err() != nil {
+			continue
+		}
+		target := "node-" + pair.next.NodeKey()
+		if pool.ProtectedFromRouting(l.Node, time.Now()) || pool.ProtectedFromRouting(target, time.Now()) {
 			continue
 		}
 		attempted++
@@ -234,14 +270,17 @@ func (m *Manager) reconcileAliases(ctx, runtimeCtx context.Context, instance *bo
 			}
 			return aliasExit(c, ob)
 		}
-		check, stop := context.WithTimeout(ctx, 7*time.Second)
-		target := "node-" + pair.next.NodeKey()
-		verified := verifiedAlias(check, pair, net.DefaultResolver.LookupNetIP, exit) && m.aliasHealthy(check, target) && check.Err() == nil
-		stop()
-		if !verified {
+		verified, known := checked[l.Node]
+		if !known {
+			check, stop := context.WithTimeout(ctx, 7*time.Second)
+			verified = verifiedAlias(check, pair, net.DefaultResolver.LookupNetIP, exit) && m.aliasHealthy(check, target) && check.Err() == nil
+			stop()
+			checked[l.Node] = verified
+		}
+		if !verified || ctx.Err() != nil || pool.ProtectedFromRouting(l.Node, time.Now()) {
 			continue
 		}
-		_, err := controller.MigrateJob(job, jobs.Migration{Session: l.Session, Node: target, ExpectedRevision: l.Version()})
+		_, err := controller.MigrateJob(l.Job, jobs.Migration{Session: l.Session, Node: target, ExpectedRevision: l.Version()})
 		if err == nil {
 			moved++
 		}
@@ -252,7 +291,7 @@ func (m *Manager) reconcileAliases(ctx, runtimeCtx context.Context, instance *bo
 }
 
 func startupAliasNodes(cfg *config.Config) []config.NodeConfig {
-	if aliasPolicy(cfg, os.Getenv(aliasJobEnv)) == "" {
+	if len(aliasPolicies(cfg)) == 0 {
 		return nil
 	}
 	old, err := config.LoadSubscriptionCache(cfg.NodesFile)

@@ -2190,7 +2190,7 @@ func isLikelyClashYAML(content string) bool {
 			continue
 		}
 		remainder := strings.TrimSpace(strings.TrimPrefix(line, "proxies:"))
-		return remainder == "" || strings.HasPrefix(remainder, "[")
+		return remainder == "" || strings.HasPrefix(remainder, "[") || strings.HasPrefix(remainder, "#")
 	}
 	return false
 }
@@ -2239,6 +2239,7 @@ type clashProxy struct {
 	Server            string                 `yaml:"server"`
 	Port              flexInt                `yaml:"port"`
 	Ports             string                 `yaml:"ports"`
+	Username          string                 `yaml:"username"`
 	UUID              string                 `yaml:"uuid"`
 	Password          string                 `yaml:"password"`
 	Cipher            string                 `yaml:"cipher"`
@@ -2325,6 +2326,8 @@ func parseClashYAML(content string) ([]NodeConfig, error) {
 // convertClashProxyToURI converts a Clash proxy config to a standard URI
 func convertClashProxyToURI(p clashProxy) string {
 	switch strings.ToLower(p.Type) {
+	case "http", "https":
+		return buildClashHTTPURI(p)
 	case "vmess":
 		return buildVMessURI(p)
 	case "vless":
@@ -2346,6 +2349,41 @@ func convertClashProxyToURI(p clashProxy) string {
 	default:
 		return ""
 	}
+}
+
+func buildClashHTTPURI(p clashProxy) string {
+	scheme := strings.ToLower(p.Type)
+	if p.TLS {
+		scheme = "https"
+	}
+	if p.Port == 0 {
+		p.Port = 8080
+		if scheme == "https" {
+			p.Port = 443
+		}
+	}
+	_, addr, ok := clashProxyEndpoint(p)
+	if !ok {
+		return ""
+	}
+	u := url.URL{Scheme: scheme, Host: addr}
+	if p.Password != "" {
+		u.User = url.UserPassword(p.Username, p.Password)
+	} else if p.Username != "" {
+		u.User = url.User(p.Username)
+	}
+	if scheme == "https" {
+		q := url.Values{}
+		if sni := firstNonEmpty(p.SNI, p.ServerName); sni != "" {
+			q.Set("sni", sni)
+		}
+		setClashCertVerify(q, "insecure", p.SkipCertVerify)
+		u.RawQuery = q.Encode()
+	}
+	if p.Name != "" {
+		return u.String() + "#" + url.QueryEscape(p.Name)
+	}
+	return u.String()
 }
 
 func clashProxyEndpoint(p clashProxy) (string, string, bool) {

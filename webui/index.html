@@ -12,17 +12,35 @@
 
   <script src="/assets/echarts.min.js"></script>
   <script>
+    // Keep preferences usable for this page even when storage is blocked or full.
+    const uiPreferences = (() => {
+      const session = new Map();
+      return {
+        get(key) {
+          if (session.has(key)) return session.get(key);
+          try { return localStorage.getItem(key); } catch { return null; }
+        },
+        set(key, value) {
+          session.set(key, value);
+          try {
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
+          } catch { /* The in-memory value still applies. */ }
+        }
+      };
+    })();
     // Set theme before first paint to prevent FOUC
     (function(){
-      var mode = localStorage.getItem('themeMode');
+      var mode = uiPreferences.get('themeMode');
       if (!mode) {
-        var legacy = localStorage.getItem('theme');
+        var legacy = uiPreferences.get('theme');
         mode = legacy || 'auto';
       }
       var visual = mode === 'auto'
         ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
         : mode;
       document.documentElement.setAttribute('data-theme', visual);
+      document.documentElement.dataset.accent = uiPreferences.get('uiAccent') || 'blue';
     })();
   </script>
 </head>
@@ -46,6 +64,9 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.7 2.5 18a2 2 0 0 0 1.8 3h15.4a2 2 0 0 0 1.8-3L13.7 3.7a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+    <symbol id="i-top" viewBox="0 0 24 24"><path d="M5 4h14M12 20V8m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-enter" viewBox="0 0 24 24"><path d="M20 5v10H4m5-5-5 5 5 5"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></symbol>
     <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2"/></symbol>
     <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16m-10 4v6m4-6v6M9 7l1-3h4l1 3m3 0-1 14H7L6 7"/></symbol>
@@ -66,6 +87,9 @@
       <img class="brand-logo" src="/assets/proxyfleet-logo.png?v=66dc1afe" alt="" aria-hidden="true" width="36" height="36" />
       <span class="brand-name">ProxyFleet</span>
     </div>
+    <button type="button" class="command-launch" id="commandLauncher" aria-label="命令面板" aria-haspopup="dialog" aria-controls="commandPalette" aria-keyshortcuts="Control+k Meta+k">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span>命令面板</span><kbd aria-hidden="true">Ctrl K</kbd>
+    </button>
     <nav class="nav" aria-label="主导航">
       <a class="nav-item active" data-tab="dashboard" href="#dashboard" aria-current="page"><svg class="icon"><use href="#i-dashboard"></use></svg><span>监控看板</span></a>
       <a class="nav-item" data-tab="manage" href="#manage" data-min-role="admin"><svg class="icon"><use href="#i-edit"></use></svg><span>节点配置</span></a>
@@ -80,10 +104,28 @@
     <button type="button" class="nav-item drawer-close" id="drawerClose"><svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg><span>关闭导航</span></button>
   </aside></div>
   <dialog id="navigationDrawer" aria-label="主导航"></dialog>
+  <dialog id="commandPalette" aria-label="命令面板">
+    <div class="command-search">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+      <input id="commandInput" type="text" role="combobox" aria-label="搜索页面或操作" placeholder="搜索页面或操作" aria-autocomplete="list" aria-expanded="true" aria-controls="commandResults" autocomplete="off" spellcheck="false" autofocus />
+      <button type="button" id="commandClose" aria-label="关闭命令面板"><kbd>Esc</kbd></button>
+    </div>
+    <div id="commandResults" role="listbox" aria-label="搜索结果" translate="no"></div>
+    <p id="commandEmpty" role="status" hidden>没有匹配的命令</p>
+    <footer class="command-hints" aria-hidden="true">
+      <span><kbd>↑</kbd><kbd>↓</kbd> <span>选择</span></span>
+      <span><kbd><svg class="icon"><use href="#i-enter"></use></svg></kbd> <span>执行</span></span>
+    </footer>
+  </dialog>
 
   <!-- Main Content -->
   <main class="main">
-    <header class="mobile-bar"><button type="button" class="btn icon-only" id="menuToggle" aria-label="打开导航" aria-controls="navigationDrawer" aria-expanded="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span id="mobileRoute">监控看板</span></header>
+    <header class="mobile-bar">
+      <button type="button" class="btn icon-only" id="menuToggle" aria-label="打开导航" aria-controls="navigationDrawer" aria-expanded="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <span id="mobileRoute">监控看板</span>
+      <button type="button" class="btn icon-only" id="mobileCommands" aria-label="命令面板" aria-haspopup="dialog" aria-controls="commandPalette" aria-keyshortcuts="Control+k Meta+k"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg></button>
+    </header>
+    <div id="readingProgress" role="progressbar" aria-label="本页阅读进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><span></span></div>
     <div class="content" id="mainContent" tabindex="-1">
       <div class="data-warning" id="dashboardFailure" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><span>监控数据更新失败，显示上次结果。</span><button type="button" class="btn" id="dashboardRetry" onclick="retryDashboard()">重试看板更新</button></div>
       <!-- Dashboard Tab -->
@@ -117,7 +159,7 @@
           </div>
           <div class="stat-panel">
             <div class="stat-title">异常/拉黑</div>
-            <div class="stat-value" style="color: var(--error);" id="blacklistedNodes">0</div>
+            <div class="stat-value" id="blacklistedNodes">0</div>
           </div>
           <div class="stat-panel">
             <div class="stat-title">↑ 上行速率</div>
@@ -212,7 +254,7 @@
           <div class="pagination" id="nodePagination">
             <span id="nodePageInfo">0 / 0</span>
             <button type="button" class="btn btn-sm" id="nodePrevPage" onclick="changeNodePage(-1)" aria-label="上一页"><svg class="icon"><use href="#i-chevron-left"></use></svg></button>
-            <label for="nodePageJump">页码</label><input id="nodePageJump" class="setting-input" type="number" min="1" step="1" value="1" onkeydown="if(event.key==='Enter'){event.preventDefault();jumpNodePage();}"><button type="button" class="btn btn-sm" onclick="jumpNodePage()">跳转</button>
+            <label for="nodePageJump">页码</label><input id="nodePageJump" class="setting-input" type="text" inputmode="numeric" data-min="1" data-step="1" value="1" onkeydown="if(event.key==='Enter'){event.preventDefault();jumpNodePage();}"><button type="button" class="btn btn-sm" onclick="jumpNodePage()">跳转</button>
             <button type="button" class="btn btn-sm" id="nodeNextPage" onclick="changeNodePage(1)" aria-label="下一页"><svg class="icon"><use href="#i-chevron-right"></use></svg></button>
           </div>
         </div>
@@ -352,7 +394,7 @@
           <div class="panel-header">
             <div class="panel-title">控制台日志</div>
             <div style="display:flex; align-items:center; gap:12px;">
-              <label style="font-size:13px; color:var(--text-muted); display:flex; align-items:center; gap:6px;"><input type="checkbox" id="autoScrollLogs" checked> 自动滚动</label>
+              <label class="inline-switch"><input type="checkbox" role="switch" id="autoScrollLogs" checked> 自动滚动</label>
               <button type="button" class="btn btn-sm btn-danger" data-min-role="operator" onclick="clearConsoleLogs()"><svg class="icon"><use href="#i-trash"></use></svg><span>清空日志</span></button>
               <button type="button" class="btn btn-sm" onclick="pollLogs()"><svg class="icon"><use href="#i-refresh"></use></svg><span>刷新</span></button>
             </div>
@@ -375,14 +417,34 @@
       <!-- Settings Tab -->
       <div id="jobsTab" class="tab-content" data-min-role="admin"><div id="jobRuntimeMount"></div></div>
       <div id="settingsTab" class="tab-content">
+        <nav id="settingsSections" aria-label="设置分区" data-min-role="admin">
+          <div class="section-index">
+            <div class="section-index-title">本页目录</div>
+            <div id="settingsSectionLinks" translate="no"></div>
+          </div>
+          <div class="section-picker">
+            <select id="settingsSectionPicker" class="setting-input" aria-label="跳转到设置分区"></select>
+            <button type="button" id="previousSection" aria-label="上一分区"><svg class="icon" aria-hidden="true"><use href="#i-chevron-up"></use></svg></button>
+            <button type="button" id="nextSection" aria-label="下一分区"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+          </div>
+        </nav>
         <div class="settings-content">
-          <div class="page-heading"><h1>系统设置</h1><span class="badge badge-offline" id="roleBadge" title="当前权限角色">管理员</span></div>
-          <section class="panel preferences-panel"><div class="panel-header"><h2 class="panel-title">界面偏好</h2></div><div class="preferences-grid">
+          <div class="page-heading"><h1>系统设置</h1></div>
+          <section class="panel preferences-panel"><div class="panel-header"><h2 class="panel-title">界面偏好</h2><span class="badge badge-offline" id="roleBadge" title="当前权限角色">管理员</span></div><div class="preferences-grid">
             <div class="form-group"><label for="settingLanguage">界面语言</label><select id="settingLanguage" class="setting-input" onchange="setLanguage(this.value)"><option value="zh-CN">简体中文</option><option value="en">English</option></select></div>
             <div class="form-group"><label for="settingTheme">外观</label><select id="settingTheme" class="setting-input" onchange="setThemeMode(this.value)"><option value="auto">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
+            <div class="form-group accent-preference">
+              <span id="accentLabel">强调色</span>
+              <div class="accent-choices" role="radiogroup" aria-labelledby="accentLabel">
+                <input type="radio" name="uiAccent" value="blue" aria-label="蓝色" title="蓝色" checked />
+                <input type="radio" name="uiAccent" value="violet" aria-label="紫色" title="紫色" />
+                <input type="radio" name="uiAccent" value="teal" aria-label="青色" title="青色" />
+                <input type="radio" name="uiAccent" value="pink" aria-label="粉色" title="粉色" />
+              </div>
+            </div>
           </div></section>
           <div data-min-role="admin" id="adminSettings">
-          <div class="panel" id="buildInfoPanel" style="margin-bottom: 16px;">
+          <div class="panel" id="buildInfoPanel">
             <div class="panel-header">
               <div class="panel-title">构建信息 (Build Info)</div>
               <span class="badge badge-offline" id="buildInfoStatus">读取中</span>
@@ -398,12 +460,13 @@
             <div class="build-info-error" id="buildInfoError" role="alert"></div>
           </div>
           <form onsubmit="handleSettingsSave(event)">
+            <fieldset class="settings-fieldset" id="coreSettingsFields" disabled>
 
-            <div class="panel" style="margin-bottom: 16px;">
+            <div class="panel">
               <div class="panel-header"><div class="panel-title">基础配置</div></div>
               <div class="settings-grid">
                 <div class="form-group">
-                  <label>运行模式</label>
+                  <label for="settingMode">运行模式</label>
                   <select id="settingMode" class="setting-input">
                     <option value="pool">pool - 单端口负载池</option>
                     <option value="multi-port">multi-port - 多端口模式</option>
@@ -418,7 +481,7 @@
               </div>
             </div>
 
-            <div class="panel" style="margin-bottom: 16px;">
+            <div class="panel">
               <div class="panel-header"><div class="panel-title">探测策略</div></div>
               <div class="settings-grid">
                 <div class="form-group">
@@ -443,33 +506,35 @@
                   <div class="field-help" id="settingProbeTimeoutHelp">例如 500ms 或 10s；最短 100ms。</div>
                   <div class="field-error" id="settingProbeTimeoutError" role="alert"></div>
                 </div>
-                <div class="form-group"><label for="settingProbeBatchSize">每轮节点数</label><input type="number" id="settingProbeBatchSize" class="setting-input" min="1" max="1000000" placeholder="100" /></div>
-                <div class="form-group"><label for="settingProbeConcurrency">探测并发数</label><input type="number" id="settingProbeConcurrency" class="setting-input" min="1" max="1024" placeholder="32" /></div>
+                <div class="form-group"><label for="settingProbeBatchSize">每轮节点数</label><input type="text" inputmode="numeric" id="settingProbeBatchSize" class="setting-input" data-min="1" data-max="1000000" placeholder="100" /></div>
+                <div class="form-group"><label for="settingProbeConcurrency">探测并发数</label><input type="text" inputmode="numeric" id="settingProbeConcurrency" class="setting-input" data-min="1" data-max="1024" placeholder="32" /></div>
                 <div class="form-group adaptive-probe-setting"><label for="settingProbeHealthyInterval">健康节点复探间隔</label><input type="text" id="settingProbeHealthyInterval" class="setting-input" placeholder="30m" /><div class="field-help">近期有真实流量成功的节点会继续跳过主动探测。</div></div>
                 <div class="form-group adaptive-probe-setting"><label for="settingProbeFailureRetry">失败初始重试</label><input type="text" id="settingProbeFailureRetry" class="setting-input" placeholder="1m" /></div>
                 <div class="form-group adaptive-probe-setting"><label for="settingProbeFailureMax">失败退避上限</label><input type="text" id="settingProbeFailureMax" class="setting-input" placeholder="1h" /></div>
                 <div class="form-group adaptive-probe-setting"><label for="settingProbePassiveGrace">被动成功宽限期</label><input type="text" id="settingProbePassiveGrace" class="setting-input" placeholder="10m" /></div>
-                <div class="form-group adaptive-probe-setting"><label for="settingProbeMaxPerHour">每小时探测预算</label><input type="number" id="settingProbeMaxPerHour" class="setting-input" min="0" max="10000000" placeholder="600" /><div class="field-help">adaptive 中 0 使用默认值 600；耗尽后等下一小时。</div></div>
-                <div class="form-group adaptive-probe-setting"><label for="settingProbeMaxPerDay">每天探测预算</label><input type="number" id="settingProbeMaxPerDay" class="setting-input" min="0" max="100000000" placeholder="5000" /><div class="field-help">adaptive 中 0 使用默认值 5000；小时与每日限制取更严格者。</div></div>
-                <div class="checkbox-row"><input type="checkbox" id="settingSkipCertVerify" /><label for="settingSkipCertVerify">跳过 SSL 证书验证</label></div>
-                <div class="form-group"><label for="settingSkipCertVerifyMode">节点证书校验策略</label><select id="settingSkipCertVerifyMode" class="setting-input" aria-describedby="certVerifyModeHelp"><option value="default">全局默认（节点可覆盖）</option><option value="override">全局强制覆盖</option></select><p id="certVerifyModeHelp" class="field-help">全局默认：节点显式设置优先，否则使用全局开关。强制覆盖：所有节点使用全局开关。</p></div>
+                <div class="form-group adaptive-probe-setting"><label for="settingProbeMaxPerHour">每小时探测预算</label><input type="text" inputmode="numeric" id="settingProbeMaxPerHour" class="setting-input" data-min="0" data-max="10000000" placeholder="600" /><div class="field-help">adaptive 中 0 使用默认值 600；耗尽后等下一小时。</div></div>
+                <div class="form-group adaptive-probe-setting"><label for="settingProbeMaxPerDay">每天探测预算</label><input type="text" inputmode="numeric" id="settingProbeMaxPerDay" class="setting-input" data-min="0" data-max="100000000" placeholder="5000" /><div class="field-help">adaptive 中 0 使用默认值 5000；小时与每日限制取更严格者。</div></div>
+                <div class="certificate-controls">
+                  <label class="switch-row" for="settingSkipCertVerify"><span>跳过 SSL 证书验证</span><input type="checkbox" role="switch" id="settingSkipCertVerify" /></label>
+                  <div class="form-group"><label for="settingSkipCertVerifyMode">节点证书校验策略</label><select id="settingSkipCertVerifyMode" class="setting-input" aria-describedby="certVerifyModeHelp"><option value="default">全局默认（节点可覆盖）</option><option value="override">全局强制覆盖</option></select><p id="certVerifyModeHelp" class="field-help">全局默认：节点显式设置优先，否则使用全局开关。强制覆盖：所有节点使用全局开关。</p></div>
+                </div>
                 <div class="settings-help">大池建议使用 adaptive：优先失败或过期节点，复用真实流量的被动健康结果，并同时受每小时与每日预算约束；sample 仍按顺序轮转；manual 会关闭启动和定时探测，但顶部“批量探测”仍可随时手动执行。策略变更需重启程序生效。</div>
               </div>
             </div>
 
             <div id="endpointSettingsMount"></div>
 
-            <div class="panel" style="margin-bottom: 16px;">
+            <div class="panel">
               <div class="panel-header"><div class="panel-title">多端口配置</div></div>
               <div class="settings-grid">
                 <div class="form-group"><label>监听地址</label><input type="text" id="settingMPAddr" class="setting-input" placeholder="0.0.0.0" /></div>
-                <div class="form-group"><label>起始端口</label><input type="number" id="settingMPBasePort" class="setting-input" min="1" max="65535" placeholder="10000" /></div>
+                <div class="form-group"><label for="settingMPBasePort">起始端口</label><input type="text" inputmode="numeric" id="settingMPBasePort" class="setting-input" data-min="1" data-max="65535" placeholder="10000" /></div>
                 <div class="form-group"><label>用户名 (可选)</label><input type="text" id="settingMPUser" class="setting-input" /></div>
                 <div class="form-group"><label for="settingMPPass">密码 (可选)</label><div class="sensitive-field"><input type="password" id="settingMPPass" class="setting-input" /><button type="button" class="sensitive-toggle" aria-label="显示敏感信息" title="显示敏感信息" aria-pressed="false" onclick="toggleSensitiveField('settingMPPass', this)"><svg class="icon"><use href="#i-eye"></use></svg></button></div></div>
               </div>
             </div>
 
-            <div class="panel" style="margin-bottom: 16px;">
+            <div class="panel">
               <div class="panel-header"><div class="panel-title">节点池配置</div></div>
               <div class="settings-grid">
                 <div class="form-group">
@@ -482,17 +547,17 @@
                     <option value="quality">quality - 综合质量分</option>
                   </select>
                 </div>
-                <div class="form-group"><label for="settingPoolFailure">故障阈值</label><input type="number" id="settingPoolFailure" class="setting-input" min="1" max="100" placeholder="3" /></div>
+                <div class="form-group"><label for="settingPoolFailure">故障阈值</label><input type="text" inputmode="numeric" id="settingPoolFailure" class="setting-input" data-min="1" data-max="100" placeholder="3" /></div>
                 <div class="form-group"><label for="settingPoolBlacklist">黑名单时长</label><input type="text" id="settingPoolBlacklist" class="setting-input" placeholder="24h" /></div>
                 <div class="form-group"><label for="settingPoolCooldown">临时故障冷却</label><input type="text" id="settingPoolCooldown" class="setting-input" placeholder="1m" /></div>
-                <div class="form-group"><label for="settingPoolRetryAttempts">最大连接尝试次数</label><input type="number" id="settingPoolRetryAttempts" class="setting-input" min="1" max="10" placeholder="3" /></div>
-                <div class="form-group"><label for="settingLatencySamples">延迟模式采样节点数</label><input type="number" id="settingLatencySamples" class="setting-input" min="1" max="32" placeholder="4" /></div>
+                <div class="form-group"><label for="settingPoolRetryAttempts">最大连接尝试次数</label><input type="text" inputmode="numeric" id="settingPoolRetryAttempts" class="setting-input" data-min="1" data-max="10" placeholder="3" /></div>
+                <div class="form-group"><label for="settingLatencySamples">延迟模式采样节点数</label><input type="text" inputmode="numeric" id="settingLatencySamples" class="setting-input" data-min="1" data-max="32" placeholder="4" /></div>
                 <div class="form-group"><label for="settingLatencyTolerance">延迟均衡容差</label><input type="text" id="settingLatencyTolerance" class="setting-input" placeholder="50ms" /></div>
                 <div class="form-group"><label for="settingStickyTTL">会话保持 TTL</label><input type="text" id="settingStickyTTL" class="setting-input" placeholder="30m" /></div>
-                <div class="form-group"><label for="settingStickyMax">会话保持最大条目</label><input type="number" id="settingStickyMax" class="setting-input" min="1" max="1000000" placeholder="4096" /></div>
-                <div class="checkbox-row"><input type="checkbox" id="settingPoolRetry" onchange="togglePoolStrategySettings()" /><label for="settingPoolRetry">连接失败时切换节点重试</label></div>
-                <div class="checkbox-row"><input type="checkbox" id="settingPoolSticky" onchange="togglePoolStrategySettings()" /><label for="settingPoolSticky">启用有界会话保持</label></div>
-                <div class="checkbox-row"><input type="checkbox" id="settingPoolFailOpen" /><label for="settingPoolFailOpen">全部节点不可用时尝试恢复</label></div>
+                <div class="form-group"><label for="settingStickyMax">会话保持最大条目</label><input type="text" inputmode="numeric" id="settingStickyMax" class="setting-input" data-min="1" data-max="1000000" placeholder="4096" /></div>
+                <label class="switch-row" for="settingPoolRetry"><span>连接失败时切换节点重试</span><input type="checkbox" role="switch" id="settingPoolRetry" onchange="togglePoolStrategySettings()" /></label>
+                <label class="switch-row" for="settingPoolSticky"><span>启用有界会话保持</span><input type="checkbox" role="switch" id="settingPoolSticky" onchange="togglePoolStrategySettings()" /></label>
+                <label class="switch-row" for="settingPoolFailOpen"><span>全部节点不可用时尝试恢复</span><input type="checkbox" role="switch" id="settingPoolFailOpen" /></label>
                 <div class="settings-help">重试和会话保持只应用于统一池入口；每节点独立端口始终固定到对应节点。延迟模式在小样本内选择低延迟节点，并在容差内优先分配给当前连接较少的节点。</div>
               </div>
             </div>
@@ -500,47 +565,47 @@
             <div id="profileSettingsMount"></div>
             <div id="jobSettingsMount"></div>
 
-            <div class="panel" style="margin-bottom: 16px;">
+            <div class="panel">
               <div class="panel-header"><div class="panel-title">管理面板</div></div>
               <div class="settings-grid">
                 <div class="form-group"><label>监听地址</label><input type="text" id="settingMgmtListen" class="setting-input" placeholder="0.0.0.0:8080" /></div>
                 <div class="form-group"><label for="settingMgmtPassword">管理员密码</label><div class="sensitive-field"><input type="password" id="settingMgmtPassword" class="setting-input" /><button type="button" class="sensitive-toggle" aria-label="显示敏感信息" title="显示敏感信息" aria-pressed="false" onclick="toggleSensitiveField('settingMgmtPassword', this)"><svg class="icon"><use href="#i-eye"></use></svg></button></div></div>
                 <div class="form-group"><label for="settingOperatorPassword">运维密码</label><div class="sensitive-field"><input type="password" id="settingOperatorPassword" class="setting-input" /><button type="button" class="sensitive-toggle" aria-label="显示敏感信息" title="显示敏感信息" aria-pressed="false" onclick="toggleSensitiveField('settingOperatorPassword', this)"><svg class="icon"><use href="#i-eye"></use></svg></button></div><div class="field-help">可探测、刷新、清理，但不能修改配置。</div></div>
                 <div class="form-group"><label for="settingViewerPassword">只读密码</label><div class="sensitive-field"><input type="password" id="settingViewerPassword" class="setting-input" /><button type="button" class="sensitive-toggle" aria-label="显示敏感信息" title="显示敏感信息" aria-pressed="false" onclick="toggleSensitiveField('settingViewerPassword', this)"><svg class="icon"><use href="#i-eye"></use></svg></button></div><div class="field-help">只允许查看节点、日志、指标和告警。</div></div>
-                <div class="checkbox-row"><input type="checkbox" id="settingHistoryEnabled" /><label for="settingHistoryEnabled">持久化指标历史</label></div>
+                <label class="switch-row" for="settingHistoryEnabled"><span>持久化指标历史</span><input type="checkbox" role="switch" id="settingHistoryEnabled" /></label>
                 <div class="form-group"><label for="settingHistoryFile">指标文件</label><input type="text" id="settingHistoryFile" class="setting-input" placeholder="monitor-history.json" /></div>
                 <div class="form-group"><label for="settingHistoryRetention">指标保留时长</label><input type="text" id="settingHistoryRetention" class="setting-input" placeholder="24h" /></div>
                 <div class="form-group"><label for="settingHistoryInterval">指标采样间隔</label><input type="text" id="settingHistoryInterval" class="setting-input" placeholder="1m" /></div>
-                <div class="form-group"><label for="settingAlertMinAvailable">可用节点告警数量</label><input type="number" id="settingAlertMinAvailable" class="setting-input" min="0" placeholder="1" /></div>
-                <div class="form-group"><label for="settingAlertMinRatio">可用节点告警比例</label><input type="number" id="settingAlertMinRatio" class="setting-input" min="0" max="1" step="0.01" placeholder="0.2" /></div>
+                <div class="form-group"><label for="settingAlertMinAvailable">可用节点告警数量</label><input type="text" inputmode="numeric" id="settingAlertMinAvailable" class="setting-input" data-min="0" placeholder="1" /></div>
+                <div class="form-group"><label for="settingAlertMinRatio">可用节点告警比例</label><input type="text" inputmode="decimal" id="settingAlertMinRatio" class="setting-input" data-min="0" data-max="1" data-step="0.01" placeholder="0.2" /></div>
                 <div class="form-group"><label for="settingAlertCooldown">告警冷却时间</label><input type="text" id="settingAlertCooldown" class="setting-input" placeholder="10m" /></div>
                 <div class="form-group"><label for="settingAuditFile">审计文件</label><input type="text" id="settingAuditFile" class="setting-input" placeholder="audit.log" /></div>
               </div>
             </div>
 
-            <div class="panel" style="margin-bottom: 16px;">
+            <div class="panel">
               <div class="panel-header"><div class="panel-title">GeoIP 地域路由</div></div>
-              <div style="padding: 16px;">
-                <div class="checkbox-grid">
-                  <div class="checkbox-row"><input type="checkbox" id="settingGeoIPEnabled" /><label for="settingGeoIPEnabled">启用 GeoIP 地域路由</label></div>
-                  <div class="checkbox-row"><input type="checkbox" id="settingGeoIPAutoUpdate" /><label for="settingGeoIPAutoUpdate">自动更新数据库</label></div>
+              <div>
+                <div class="switch-grid">
+                  <label class="switch-row" for="settingGeoIPEnabled"><span>启用 GeoIP 地域路由</span><input type="checkbox" role="switch" id="settingGeoIPEnabled" /></label>
+                  <label class="switch-row" for="settingGeoIPAutoUpdate"><span>自动更新数据库</span><input type="checkbox" role="switch" id="settingGeoIPAutoUpdate" /></label>
                 </div>
                 <div class="settings-fields">
                   <div class="form-group"><label>数据库路径</label><input type="text" id="settingGeoIPDBPath" class="setting-input" placeholder="./GeoLite2-Country.mmdb" /></div>
                   <div class="form-group"><label>路由监听地址</label><input type="text" id="settingGeoIPListen" class="setting-input" /></div>
-                  <div class="form-group"><label>路由端口</label><input type="number" id="settingGeoIPPort" class="setting-input" min="1" max="65535" placeholder="1221" /></div>
+                  <div class="form-group"><label for="settingGeoIPPort">路由端口</label><input type="text" inputmode="numeric" id="settingGeoIPPort" class="setting-input" data-min="1" data-max="65535" placeholder="1221" /></div>
                   <div class="form-group"><label>更新间隔</label><input type="text" id="settingGeoIPUpdateInterval" class="setting-input" placeholder="24h" /></div>
                 </div>
                 <div style="font-size: 11px; color: var(--text-muted); margin-top: 8px;">首次启用会自动下载 GeoIP 数据库（约 9MB），需重载核心生效</div>
               </div>
             </div>
 
-            <div class="panel" style="margin-bottom: 16px;">
+            <div class="panel">
               <div class="panel-header"><div class="panel-title">日志配置</div></div>
-              <div style="padding: 16px;">
+              <div>
                 <div class="settings-fields">
                   <div class="form-group">
-                    <label>日志输出</label>
+                    <label for="settingLogOutput">日志输出</label>
                     <select id="settingLogOutput" class="setting-input" onchange="toggleLogFileSettings()">
                       <option value="stdout">仅控制台 (stdout)</option>
                       <option value="file">控制台 + 文件 (stdout + file)</option>
@@ -548,38 +613,40 @@
                   </div>
                 </div>
                 <div id="logFileSettings" style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px;">
-                  <div class="form-group"><label>单文件最大 MB</label><input type="number" id="settingLogMaxSize" class="setting-input" min="1" max="1024" placeholder="50" /></div>
-                  <div class="form-group"><label>保留旧日志个数</label><input type="number" id="settingLogMaxBackups" class="setting-input" min="0" max="100" placeholder="3" /></div>
-                  <div class="form-group"><label>保留天数</label><input type="number" id="settingLogMaxAge" class="setting-input" min="0" max="365" placeholder="7" /></div>
+                  <div class="form-group"><label for="settingLogMaxSize">单文件最大 MB</label><input type="text" inputmode="numeric" id="settingLogMaxSize" class="setting-input" data-min="1" data-max="1024" placeholder="50" /></div>
+                  <div class="form-group"><label for="settingLogMaxBackups">保留旧日志个数</label><input type="text" inputmode="numeric" id="settingLogMaxBackups" class="setting-input" data-min="1" data-max="100" required placeholder="3" /></div>
+                  <div class="form-group"><label for="settingLogMaxAge">保留天数</label><input type="text" inputmode="numeric" id="settingLogMaxAge" class="setting-input" data-min="1" data-max="365" required placeholder="7" /></div>
                   <div class="form-group"><label for="settingLogRotateInterval">定时打包间隔</label><input type="text" id="settingLogRotateInterval" class="setting-input" placeholder="0 / 24h" /></div>
                   <div class="form-group" style="justify-content:flex-end;">
                     <label>&nbsp;</label>
-                    <div class="checkbox-row"><input type="checkbox" id="settingLogCompress" /><label for="settingLogCompress">压缩旧日志</label></div>
+                    <label class="switch-row" for="settingLogCompress"><span>压缩旧日志</span><input type="checkbox" role="switch" id="settingLogCompress" /></label>
                   </div>
                 </div>
                 <div style="font-size: 11px; color: var(--text-muted); margin-top: 8px;">日志设置需重启服务生效</div>
                 <div class="traffic-log-settings">
-                  <div class="traffic-log-setting-head"><div><strong>结构化流量日志</strong><div class="field-help">独立 SQLite、异步批量写入；关闭时不创建数据库。适合按节点/Profile 排查连接质量。</div></div><div class="checkbox-row"><input type="checkbox" id="settingTrafficLogEnabled" /><label for="settingTrafficLogEnabled">启用</label></div></div>
+                  <div class="traffic-log-setting-head"><div><strong>结构化流量日志</strong><div class="field-help">独立 SQLite、异步批量写入；关闭时不创建数据库。适合按节点/Profile 排查连接质量。</div></div><label class="switch-row" for="settingTrafficLogEnabled"><span>启用</span><input type="checkbox" role="switch" id="settingTrafficLogEnabled" /></label></div>
                   <div class="settings-grid traffic-log-setting-grid">
                     <div class="form-group"><label for="settingTrafficLogFile">数据库文件</label><input type="text" id="settingTrafficLogFile" class="setting-input" placeholder="traffic-log.db" /></div>
                     <div class="form-group"><label for="settingTrafficLogRetention">保留时长</label><input type="text" id="settingTrafficLogRetention" class="setting-input" placeholder="24h" /></div>
-                    <div class="form-group"><label for="settingTrafficLogMaxEntries">最多记录</label><input type="number" id="settingTrafficLogMaxEntries" class="setting-input" min="1" max="10000000" placeholder="100000" /></div>
-                    <div class="checkbox-row"><input type="checkbox" id="settingTrafficLogRedact" /><label for="settingTrafficLogRedact">哈希脱敏目标地址</label></div>
+                    <div class="form-group"><label for="settingTrafficLogMaxEntries">最多记录</label><input type="text" inputmode="numeric" id="settingTrafficLogMaxEntries" class="setting-input" data-min="1" data-max="10000000" placeholder="100000" /></div>
+                    <label class="switch-row" for="settingTrafficLogRedact"><span>哈希脱敏目标地址</span><input type="checkbox" role="switch" id="settingTrafficLogRedact" /></label>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div class="panel" style="margin-bottom: 16px;">
+            </fieldset>
+            <div class="panel">
               <div class="panel-header"><div class="panel-title">订阅配置</div></div>
-              <div style="padding: 16px;">
-                <div class="checkbox-grid">
-                  <div class="checkbox-row"><input type="checkbox" id="settingSubEnabled" /><label for="settingSubEnabled">启用订阅自动刷新</label></div>
-                  <div class="checkbox-row"><input type="checkbox" id="settingSubAllowPrivate" /><label for="settingSubAllowPrivate">允许访问内网订阅地址（高风险）</label></div>
+              <p id="subscriptionLoadNotice" role="status"></p>
+              <fieldset class="settings-fieldset" id="subscriptionSettingsFields" disabled>
+                <div class="switch-grid">
+                  <label class="switch-row" for="settingSubEnabled"><span>启用订阅自动刷新</span><input type="checkbox" role="switch" id="settingSubEnabled" /></label>
+                  <label class="switch-row" for="settingSubAllowPrivate"><span>允许访问内网订阅地址（高风险）</span><input type="checkbox" role="switch" id="settingSubAllowPrivate" /></label>
                 </div>
                 <div class="settings-fields">
                   <div class="form-group">
-                    <label>刷新间隔</label>
+                    <label for="settingSubInterval">刷新间隔</label>
                     <select id="settingSubInterval" class="setting-input">
                       <option value="10m">10 分钟</option><option value="30m">30 分钟</option>
                       <option value="1h">1 小时</option><option value="3h">3 小时</option>
@@ -589,7 +656,7 @@
                   </div>
                   <div class="form-group">
                     <label for="settingSubFetchConcurrency">订阅抓取并发数</label>
-                    <input type="number" id="settingSubFetchConcurrency" class="setting-input" min="1" max="32" placeholder="16" />
+                    <input type="text" inputmode="numeric" id="settingSubFetchConcurrency" class="setting-input" data-min="1" data-max="32" placeholder="16" />
                   </div>
                   <div class="form-group">
                     <label for="settingSubNodeFailurePolicy">坏节点处理策略</label>
@@ -598,19 +665,19 @@
                       <option value="strict">strict - 拒绝整批变更</option>
                     </select>
                   </div>
-                  <div class="form-group"><label for="settingSubMaxRemovedRatio">最大自动删除比例</label><input type="number" id="settingSubMaxRemovedRatio" class="setting-input" min="0.01" max="1" step="0.01" placeholder="0.5" /><div class="field-help">超过比例时保存前必须二次确认。</div></div>
-                  <div class="form-group"><label for="settingSubMinAvailableRatio">候选池最小可用比例</label><input type="number" id="settingSubMinAvailableRatio" class="setting-input" min="0" max="1" step="0.01" placeholder="0" /></div>
+                  <div class="form-group"><label for="settingSubMaxRemovedRatio">最大自动删除比例</label><input type="text" inputmode="decimal" id="settingSubMaxRemovedRatio" class="setting-input" data-min="0.01" data-max="1" data-step="0.01" placeholder="0.5" /><div class="field-help">超过比例时保存前必须二次确认。</div></div>
+                  <div class="form-group"><label for="settingSubMinAvailableRatio">候选池最小可用比例</label><input type="text" inputmode="decimal" id="settingSubMinAvailableRatio" class="setting-input" data-min="0" data-max="1" data-step="0.01" placeholder="0" /></div>
                 </div>
-                <div class="checkbox-row" style="margin-top:12px"><input type="checkbox" id="settingSubQuarantine" /><label for="settingSubQuarantine">新节点通过候选池预检后再切换（隔离验证）</label></div>
+                <label class="switch-row" for="settingSubQuarantine" style="margin-top:12px"><span>新节点通过候选池预检后再切换（隔离验证）</span><input type="checkbox" role="switch" id="settingSubQuarantine" /></label>
                 <div id="subscriptionSourcesMount" class="subscription-sources-mount"></div>
                 <div style="font-size: 11px; color: var(--success); margin-top: 8px;">保存前会先拉取候选并显示新增/删除差异；默认拒绝回环、私网、链路本地和元数据地址</div>
-              </div>
+              </fieldset>
             </div>
 
             <div class="settings-save-bar">
               <div id="settingsSaveStatus" role="status"></div>
               <button type="button" class="btn" onclick="reloadSettingsDraft()">重新载入设置</button>
-              <button type="submit" class="btn btn-primary" style="padding: 10px 32px; font-size: 14px;"><svg class="icon"><use href="#i-save"></use></svg><span id="settingsSaveLabel">保存配置</span></button>
+              <button type="submit" class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-save"></use></svg><span id="settingsSaveLabel">保存配置</span></button>
             </div>
           </form>
           </div>
@@ -618,6 +685,7 @@
       </div>
 
     </div>
+    <button type="button" id="backToTop" aria-label="回到顶部" title="回到顶部" aria-controls="mainContent" hidden><svg class="icon" aria-hidden="true"><use href="#i-top"></use></svg></button>
   </main>
 
   <!-- Modals -->
@@ -648,16 +716,16 @@
       <form onsubmit="handleNodeSubmit(event)">
         <div class="modal-body">
           <div class="form-group">
-            <label>节点名称</label>
-            <input type="text" id="nodeName" placeholder="HK-01" />
+            <label for="nodeDisplayName">节点名称</label>
+            <input type="text" id="nodeDisplayName" placeholder="HK-01" />
           </div>
           <div class="form-group">
             <label>节点 URI</label>
             <input type="text" id="nodeUri" required placeholder="vless://... 或 anytls://..." />
           </div>
           <div class="form-group">
-            <label>映射端口 (可选)</label>
-            <input type="number" id="nodePort" placeholder="0" />
+            <label for="nodePort">映射端口 (可选)</label>
+            <input type="text" inputmode="numeric" id="nodePort" data-min="0" data-max="65535" placeholder="0" />
           </div>
           <input type="hidden" id="nodeEditName" />
         </div>
@@ -697,7 +765,7 @@
     </div>
   </div>
 
-  <script src="/assets/legacy.js"></script>
+  <script src="/assets/legacy.js?v=5"></script>
   <script type="module" src="/src/main.ts"></script>
 
 </body>

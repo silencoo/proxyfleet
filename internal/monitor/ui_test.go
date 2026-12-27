@@ -113,10 +113,17 @@ func TestEmbeddedWebUIUsesProxyFleetLogo(t *testing.T) {
 func TestEmbeddedWebUIUsesReadableLocalFontStack(t *testing.T) {
 	html := readWebUIBundle(t)
 
+	// Check the base type size in the bundled stylesheet independently of
+	// formatting and of inline styles on individual controls.
+	_, bodyCSS, ok := strings.Cut(strings.ReplaceAll(html, " ", ""), "body{font-family:var(--font-ui);")
+	bodyCSS, _, _ = strings.Cut(bodyCSS, "}")
+	if !ok || !strings.Contains(bodyCSS, "font-size:14px;") {
+		t.Error("embedded WebUI must use 14px body text")
+	}
+
 	required := []string{
 		`--font-ui: "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI"`,
 		`--font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono"`,
-		`font-size: 14px;`,
 		`line-height:1.5`,
 		`text-rendering:optimizeLegibility`,
 		`button,input,select,textarea{font-family:var(--font-ui)}`,
@@ -132,17 +139,25 @@ func TestEmbeddedWebUIUsesReadableLocalFontStack(t *testing.T) {
 		t.Error("embedded WebUI still prefers Inter for mixed Chinese and English content")
 	}
 }
-func TestEmbeddedWebUIHasMonochromeIconsAndLanguageSwitcher(t *testing.T) {
+func TestEmbeddedWebUIHasThemeColorsIconsAndLanguageSwitcher(t *testing.T) {
 	html := readWebUIBundle(t)
 
 	required := []string{
-		`--bg-base: #090909`,
+		`color-scheme:dark`,
+		`color-scheme:light`,
+		`--accent-bg:`,
+		`--success:`,
+		`--warning:`,
+		`--error:`,
+		`name="uiAccent"`,
+		`id="settingsSections"`,
+		`id="settingsSectionPicker"`,
 		`class="icon-sprite"`,
 		`id="settingLanguage"`,
 		`const TRANSLATIONS`,
 		`'监控看板': 'Dashboard'`,
 		`'系统设置': 'System settings'`,
-		`localStorage.setItem('uiLanguage'`,
+		`uiPreferences.set('uiLanguage'`,
 	}
 	for _, value := range required {
 		if !strings.Contains(html, value) {
